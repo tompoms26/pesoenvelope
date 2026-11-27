@@ -1,0 +1,16 @@
+{
+  "name": "PesoEnvelope Budget Tracker",
+  "short_name": "PesoEnvelope",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "https://cdn-icons-png.flaticon.com/512/2382/2382533.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
