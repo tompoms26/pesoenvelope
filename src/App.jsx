@@ -27,6 +27,11 @@ const getCurrentMonthKey = () => {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 };
 
+const createFreshState = () => ({
+  ...INITIAL_DATA,
+  currentMonthKey: getCurrentMonthKey(),
+});
+
 // Reverses (-1) or applies (+1) a transaction's effect on balances, envelopes, bills, debts, and savings
 function applyTransactionEffect(state, tx, direction = 1) {
   let updatedWallets = [...state.wallets];
@@ -129,7 +134,7 @@ export default function App() {
 
   const [data, setData] = useState(() => {
     const saved = localStorage.getItem(STORAGE_KEY);
-    const parsed = saved ? JSON.parse(saved) : INITIAL_DATA;
+    const parsed = saved ? JSON.parse(saved) : createFreshState();
     const { state } = checkMonthlyRollover(parsed);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     return state;
@@ -161,7 +166,10 @@ export default function App() {
           showToast('New month detected! Monthly bills auto-spawned.');
         }
       } else {
-        setDoc(userDocRef, data);
+        const freshState = createFreshState();
+        setData(freshState);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(freshState));
+        setDoc(userDocRef, freshState).catch(console.error);
       }
     });
     return () => unsub();
@@ -307,9 +315,12 @@ export default function App() {
 
   const handleResetDemoData = () => {
     localStorage.removeItem(STORAGE_KEY);
-    const fresh = { ...INITIAL_DATA, currentMonthKey: getCurrentMonthKey() };
+    const fresh = createFreshState();
     setData(fresh);
-    showToast('Demo data reset to default!');
+    if (isFirebaseConfigured && db && user) {
+      setDoc(doc(db, 'users', user.uid), fresh).catch(console.error);
+    }
+    showToast('Data reset to fresh start!');
   };
 
   const openModalWith = ({ tab = 'expense', bill = null, debt = null, tx = null }) => {
@@ -338,7 +349,7 @@ export default function App() {
           <div className="flex items-center gap-2">
             <button
               onClick={handleResetDemoData}
-              title="Reset Demo Data"
+              title="Reset Data to Fresh Start"
               className="p-2 rounded-full bg-white/5 border border-white/10 text-slate-300 hover:text-white hover:bg-white/10 transition"
             >
               <RotateCcw className="w-3.5 h-3.5" />
