@@ -10,11 +10,49 @@
 3. Buksan ang URL na lalabas (karaniwan `http://localhost:5173`).
    - *Tip:* Sa Chrome, pindutin ang `F12` -> `Toggle Device Toolbar` (`Ctrl+Shift+M`) para makita ang eksaktong mobile view sa Android!
 
-## Ano ang Puwede Mong I-test Agad (Demo Mode)
-- **Quick Add (`+` button sa gitna):** Mag-log ng *Expense*, *Income*, o *Transfer* (may optional ₱15 fee).
-- **Cover from Buffer:** Pansinin na ang *For Office / Coffee* envelope ay naka-overspend (`-₱90`) sa sample data—pindutin ang **"Cover ₱90 from Buffer Envelope"** button para makita kung paano niya sinasalo ang negative budget.
-- **Horizontal Bills + Pay Now:** I-scroll ang bills cards at pindutin ang **Pay Now** sa Meralco—editable ang amount, ibabawas sa wallet nang hindi nagagalaw ang weekly budget, at mawawala ang bill card pagkabayad.
-- **Weekly Auto-Sweep Simulator:** Pumunta sa **Envelopes** tab at pindutin ang **Simulate New Week Reset** para makita kung paano napupunta ang natirang weekly budget sa *Leftover Pool*.
+## Paano Gumagana ang Budgeting (Zero-Based, 2-Week Cycle)
+
+### 1. Unallocated Pool
+**Unallocated Pool = Income − (Bayad na Bills + Bayad na Hulugan + Savings Deposits + Week 1 & Week 2 Targets)**
+- Nadadagdagan kapag nag-log ka ng **Income** (hal. +₱14,000 = +₱14,000).
+- Ibinabawas agad ang bayad sa **Monthly Bills**, **Debts / Hulugan** at **Savings deposit** (hal. ₱14,000 − ₱1,000 internet − ₱1,800 electricity & water = **₱11,200**), para ang totoong natitirang pondo lang ang ilalaan sa variable envelopes.
+- Bawat peso na ilalaan mo bilang target sa isang envelope (Week 1 o Week 2) ay ibinabawas din hanggang maging ₱0. Hindi pwedeng lumampas sa laman ng pool (may malinaw na error). Kapag binawasan mo ang target, bumabalik ang pera sa pool.
+- **Workflow:** Income → bayaran ang bills / hulugan / savings → ilaan ang matitira sa variable envelopes. Ang BILLS / HULUGAN / SAVINGS PAID sa Envelopes tab ay ang **aktuwal na binayad ngayong buwan**.
+- **Hindi ito nagiging negative.** Kapag kulang ang pool sa bayad (hal. pool ₱500, bill ₱1,800), ang available lang ang ibabawas (₱500) at ₱0 ang pool. Naka-save kung magkano talaga ang naibawas, kaya eksakto ang pagbalik kapag na-edit o na-delete. Ang kulang ay **kusang ibinabawas** pagdating ng bagong Income, o kapag binawasan mo ang allocations (priority muna ang bills / hulugan / savings). Hangga't kulang, may babala sa Envelopes tab.
+- Kahit nauna ang bayad kaysa Income (o naka-allocate na ang lahat bago magbayad), tama pa rin ang kalalabasan: `pool = Income − bayad − allocations`, nang hindi nagiging negative.
+- **Edit / Delete:** kapag in-edit ang bayad sa bill/hulugan/savings, nag-a-adjust ang pool (ibinabalik ang dating ibinawas, tapos ibabawas ang bago). Kapag dinelete, ibinabalik ito nang buo.
+- Hindi nakakaapekto sa pool: Savings **withdraw**, Transfer sa pagitan ng wallets, at ang regular na Expense (ang expense ay nasa envelope na).
+- Hindi nauubos ang natirang pool: nananatili ito (carry-over) at madadagdagan kapag may bagong Income. Hindi ito kaugnay ng kabuuang wallet balance, kaya hindi nakakasama ang savings.
+
+### 2. Week 1 / Week 2 (Manual Start)
+- Pindutin ang **Start Week 1** sa araw ng sahod/cutoff at piliin ang petsa (hanggang ngayon lang, hanggang 14 days na nakalipas).
+- **Day 1–7** = Week 1, **Day 8–14** = Week 2 (awtomatikong lilipat).
+- Pagkatapos ng Day 14: **Cycle Ended / Waiting for Next Payday**. Walang Week 3/4/5 at walang auto-restart. Hihintayin nito ang susunod mong pindot ng Start Week 1, kahit advance o delayed ang sahod.
+- Ang bagong Start Week 1 (kapag may umiiral nang cycle) ay nagre-reset ng targets at spent; ang Unallocated Pool ay nananatili.
+- Ang expense ay napupunta sa aktibong week (Week 2 pa rin pagkatapos ng Day 14 hanggang may bagong Start).
+
+### 3. Natirang Budget (Display Lang)
+- Sa Envelopes tab, ipinapakita kung magkano ang **natirang hindi nagastos** ng bawat envelope at ng buong Week 1 / Week 2 (net ng overspend ng ibang envelope).
+- **Impormasyon lang ito**: walang transaction na nagagawa at walang binabago sa wallets, kaya walang double counting. Nasa wallets mo na ang perang hindi nagastos.
+- Kapag nag-Start Week 1 ulit, nagre-reset ang targets at spent. Hindi na naglilipat ang natirang budget kahit saan.
+
+### 4. Monthly Bills (Auto-Spawn)
+- Pagpalit ng buwan (`YYYY-MM`), awtomatikong babalik sa **UNPAID** ang lahat ng naka-setup na bills. Walang manual na Restore at walang duplicate.
+- Sinusuri ito pag-open ng app, pag-balik sa tab, at kada minuto.
+
+## Data Migration
+- Awtomatiko at ligtas ang pag-upgrade ng lumang localStorage at Firestore data (`schemaVersion: 6`).
+- Ang dating weekly limit/spent ng bawat envelope ay napupunta sa **Week 1**. Ang dating Leftover Pool ay nananatili bilang info lang (hindi nagagalaw ang wallets).
+- Kung may **Leftover transaction** na nagawa ka sa nakaraang bersyon, makikita pa rin ito sa history bilang "Lumang Leftover entry". Pwede itong i-**delete** para maibalik ang wallet balance (hindi na pwedeng i-edit).
+- Hindi nagagalaw ang wallets, savings, debts, bills at transactions.
+- **Pool adjustment (isang beses, schema 6):** ang **lumang income ng kasalukuyang buwan** (na-log bago ang Unallocated Pool) ay ibinibilang na sa pool; ang mas lumang buwan ay hindi kailanman ibibilang. Ang mga bayad na bills / hulugan / savings simula sa unang araw ng buwan ng pinakaunang pool-credited income ay ibinabawas (pinakaluma muna, hindi lalampas sa laman ng pool). Ang mga data na na-migrate na ng nakaraang bersyon pero ₱0 pa rin ang pool ay kusang naaayos pagka-load. May notice kung ano ang nagbago (hal. ₱0 → ₱12,000), at hindi ito nauulit sa susunod na load.
+
+## Ano ang Puwede Mong I-test Agad
+1. Mag-log ng **Income** (+ button) at tingnan ang Unallocated Pool sa Envelopes tab.
+2. Pindutin ang **Start Week 1**, tapos maglaan sa Week 1 at Week 2 hanggang ₱0.
+3. Mag-log ng **Expense**, pwedeng mag-overspend at gamitin ang **Cover from Buffer**.
+4. Para i-test ang Week 2 / Cycle Ended nang hindi naghihintay, pumili ng Start date na 8 o 14 na araw ang nakalipas.
+5. Tingnan ang **Natirang Budget** card sa Envelopes tab (display lang) habang gumagastos ka.
 
 ## Paano Ikabit ang Cloud Sync (Firebase)
 1. Gumawa ng libreng project sa [Firebase Console](https://console.firebase.google.com/).

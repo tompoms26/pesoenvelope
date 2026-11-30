@@ -4,8 +4,18 @@ const currentMonthKey = (() => {
 })();
 
 export const INITIAL_DATA = {
+  schemaVersion: 6,
   currentMonthKey,
-  weekStartDay: 'Monday',
+  weekStartDay: 'Monday', // legacy field: hindi na ginagamit (Start Week 1 na ang batayan), iniwan para hindi masira ang lumang data
+  // Pera na wala pang "trabaho": nadadagdagan ng Income; binabawasan ng bayad sa bills / hulugan / savings
+  // at ng allocations sa envelopes
+  unallocatedPool: 0,
+  // Cycle: Week 1 (Day 1-7) -> Week 2 (Day 8-14) -> Ended. Manual ang Start Week 1.
+  cycle: {
+    id: 'legacy',
+    startDate: null,
+  },
+  // Legacy (display lang): dating swept leftover. Hindi na ginagamit at hindi nagagalaw ang wallets.
   leftoverPool: 0,
   totalSavings: 0,
   wallets: [
@@ -102,10 +112,11 @@ export const INITIAL_DATA = {
     },
   ],
   envelopes: [
-    { id: 'env-food', name: 'Food & Meals', limit: 0, spent: 0, isBuffer: false, icon: 'Utensils', accent: 'emerald' },
-    { id: 'env-baon', name: 'Baon / Transpo', limit: 0, spent: 0, isBuffer: false, icon: 'Bus', accent: 'cyan' },
-    { id: 'env-office', name: 'For Office / Coffee', limit: 0, spent: 0, isBuffer: false, icon: 'Briefcase', accent: 'amber' },
-    { id: 'env-buffer', name: 'Buffer / Oops', limit: 0, spent: 0, isBuffer: true, icon: 'ShieldAlert', accent: 'violet' },
+    // limits / spentByWeek = target at nagastos para sa Week 1 at Week 2 ng kasalukuyang cycle
+    { id: 'env-food', name: 'Food & Meals', limits: { 1: 0, 2: 0 }, spentByWeek: { 1: 0, 2: 0 }, isBuffer: false, icon: 'Utensils', accent: 'emerald' },
+    { id: 'env-baon', name: 'Baon / Transpo', limits: { 1: 0, 2: 0 }, spentByWeek: { 1: 0, 2: 0 }, isBuffer: false, icon: 'Bus', accent: 'cyan' },
+    { id: 'env-office', name: 'For Office / Coffee', limits: { 1: 0, 2: 0 }, spentByWeek: { 1: 0, 2: 0 }, isBuffer: false, icon: 'Briefcase', accent: 'amber' },
+    { id: 'env-buffer', name: 'Buffer / Oops', limits: { 1: 0, 2: 0 }, spentByWeek: { 1: 0, 2: 0 }, isBuffer: true, icon: 'ShieldAlert', accent: 'violet' },
   ],
   bills: [],
   debts: [],

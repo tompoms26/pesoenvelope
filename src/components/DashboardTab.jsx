@@ -14,6 +14,14 @@ import {
   Pencil,
   Trash2,
 } from 'lucide-react';
+import {
+  fmt,
+  ordinal,
+  monthKeyOf,
+  displayWeek as getDisplayWeek,
+  weekTotals,
+  cycleLabel,
+} from '../logic';
 
 export default function DashboardTab({
   envelopes,
@@ -21,9 +29,10 @@ export default function DashboardTab({
   debts,
   wallets,
   transactions,
-  leftoverPool,
+  unallocatedPool = 0,
   totalSavings,
   currentMonthKey,
+  cycleStatus,
   onPayBill,
   onPayDebt,
   onOpenSavingsModal,
@@ -33,13 +42,15 @@ export default function DashboardTab({
 }) {
   const [showAllTx, setShowAllTx] = useState(false);
 
-  const totalDailyLimit = envelopes.reduce((sum, e) => sum + e.limit, 0);
-  const totalDailySpent = envelopes.reduce((sum, e) => sum + e.spent, 0);
+  // Ipinapakita ang aktibong week ng cycle (Week 2 pa rin kapag Cycle Ended, hanggang may bagong Start)
+  const displayWeek = getDisplayWeek(cycleStatus);
+  const { limit: totalDailyLimit, spent: totalDailySpent } = weekTotals(envelopes, displayWeek);
   const totalRemainingBudget = totalDailyLimit - totalDailySpent;
 
   const totalCashInWallets = wallets.reduce((sum, w) => sum + w.balance, 0);
 
-  const currentMonthTx = transactions.filter((t) => (t.date || '').startsWith(currentMonthKey || ''));
+  // Local-time na buwan (hindi UTC), kaya tama kahit madaling-araw ng 1st sa PH
+  const currentMonthTx = transactions.filter((t) => monthKeyOf(t.date) === currentMonthKey);
 
   const monthlyIncome = currentMonthTx
     .filter((t) => t.type === 'income')
@@ -72,10 +83,10 @@ export default function DashboardTab({
         <div className="relative z-10">
           <div className="flex items-center justify-between gap-2 mb-1">
             <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
-              Weekly Remaining Budget
+              Week {displayWeek} Remaining Budget
             </span>
             <span className="inline-flex items-center gap-1 bg-white/10 border border-white/10 text-emerald-200 px-2.5 py-0.5 rounded-full text-[10px] font-bold">
-              <Sparkles className="w-3 h-3 text-amber-300" /> Leftover: ₱{leftoverPool.toLocaleString()}
+              <Sparkles className="w-3 h-3 text-amber-300" /> Unallocated: ₱{fmt(unallocatedPool)}
             </span>
           </div>
 
@@ -86,10 +97,10 @@ export default function DashboardTab({
                   totalRemainingBudget < 0 ? 'text-rose-400' : 'text-white'
                 }`}
               >
-                ₱{totalRemainingBudget.toLocaleString()}
+                ₱{fmt(totalRemainingBudget)}
               </h1>
               <span className="text-xs text-slate-400 font-semibold">
-                / ₱{totalDailyLimit.toLocaleString()}
+                / ₱{fmt(totalDailyLimit)}
               </span>
             </div>
 
@@ -99,6 +110,11 @@ export default function DashboardTab({
             >
               Envelopes →
             </button>
+          </div>
+
+          <div className="text-[11px] font-semibold text-slate-400 mt-1">
+            {cycleLabel(cycleStatus)}
+            {cycleStatus.phase === 'idle' && ' • Start Week 1 sa Envelopes'}
           </div>
 
           <div className="w-full h-2.5 bg-slate-950/70 rounded-full overflow-hidden mt-3 mb-4 p-0.5 border border-white/5">
@@ -191,7 +207,7 @@ export default function DashboardTab({
               >
                 <div>
                   <span className="inline-block text-[10px] font-extrabold text-amber-300 bg-amber-400/15 border border-amber-400/25 px-2 py-0.5 rounded-md mb-2">
-                    Due Every {bill.dueDay}th
+                    Due Every {ordinal(bill.dueDay)}
                   </span>
                   <div className="text-sm font-bold text-white truncate">{bill.name}</div>
                   <div className="text-lg font-black text-amber-200 mt-0.5">
@@ -256,7 +272,7 @@ export default function DashboardTab({
                         of ₱{debt.totalAmount.toLocaleString()}
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5">
-                        Suggested hulugan: ~₱{debt.monthlySuggested.toLocaleString()} • Due {debt.dueDay}th
+                        Suggested hulugan: ~₱{debt.monthlySuggested.toLocaleString()} • Due {ordinal(debt.dueDay)}
                       </div>
                     </div>
 
@@ -305,17 +321,20 @@ export default function DashboardTab({
               const isIncome = tx.type === 'income';
               const isTransfer = tx.type === 'transfer';
               const isSavings = tx.type === 'savings_add' || tx.type === 'savings_withdraw';
+              const isLeftover = tx.type === 'leftover';
 
               return (
                 <div
                   key={tx.id}
-                  onClick={() => onEditTransaction && onEditTransaction(tx)}
-                  className="p-3.5 flex items-center justify-between gap-2.5 hover:bg-white/[0.03] active:bg-white/[0.06] cursor-pointer transition"
+                  onClick={() => !isLeftover && onEditTransaction && onEditTransaction(tx)}
+                  className={`p-3.5 flex items-center justify-between gap-2.5 hover:bg-white/[0.03] active:bg-white/[0.06] transition ${
+                    isLeftover ? '' : 'cursor-pointer'
+                  }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div
                       className={`p-2 rounded-xl shrink-0 ${
-                        isIncome
+                        isIncome || isLeftover
                           ? 'bg-emerald-500/15 text-emerald-300'
                           : isTransfer
                           ? 'bg-cyan-500/15 text-cyan-300'
@@ -324,7 +343,9 @@ export default function DashboardTab({
                           : 'bg-rose-500/15 text-rose-300'
                       }`}
                     >
-                      {isIncome ? (
+                      {isLeftover ? (
+                        <Sparkles className="w-4 h-4" />
+                      ) : isIncome ? (
                         <ArrowDownLeft className="w-4 h-4" />
                       ) : isTransfer ? (
                         <ArrowLeftRight className="w-4 h-4" />
@@ -338,7 +359,9 @@ export default function DashboardTab({
                     <div className="min-w-0">
                       <div className="text-sm font-bold text-white truncate">{tx.title}</div>
                       <div className="text-[11px] text-slate-400 truncate">
-                        {isTransfer
+                        {isLeftover
+                          ? `Lumang Leftover entry → ${getWalletName(tx.walletId)} • i-delete para maibalik ang balance`
+                          : isTransfer
                           ? `${getWalletName(tx.fromWalletId)} → ${getWalletName(tx.toWalletId)}${
                               tx.fee ? ` (+₱${tx.fee} fee)` : ''
                             }`
@@ -360,7 +383,7 @@ export default function DashboardTab({
                   <div className="flex items-center gap-2 shrink-0">
                     <div
                       className={`text-sm font-black ${
-                        isIncome
+                        isIncome || isLeftover
                           ? 'text-emerald-400'
                           : isTransfer
                           ? 'text-cyan-300'
@@ -369,7 +392,7 @@ export default function DashboardTab({
                           : 'text-rose-300'
                       }`}
                     >
-                      {isIncome ? '+' : isTransfer ? '⇄ ' : isSavings ? '🐷 ' : '-'}₱
+                      {isIncome || isLeftover ? '+' : isTransfer ? '⇄ ' : isSavings ? '🐷 ' : '-'}₱
                       {tx.amount.toLocaleString()}
                     </div>
 
@@ -377,14 +400,16 @@ export default function DashboardTab({
                       className="flex items-center gap-1 pl-1"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <button
-                        type="button"
-                        onClick={() => onEditTransaction && onEditTransaction(tx)}
-                        title="Edit Transaction"
-                        className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white transition"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
+                      {!isLeftover && (
+                        <button
+                          type="button"
+                          onClick={() => onEditTransaction && onEditTransaction(tx)}
+                          title="Edit Transaction"
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white transition"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

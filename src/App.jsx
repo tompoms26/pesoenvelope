@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Home,
   Layers,
@@ -12,7 +12,25 @@ import {
 import { signInWithPopup, onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { auth, db, googleProvider, isFirebaseConfigured } from './firebase';
-import { INITIAL_DATA } from './initialData';
+import {
+  STORAGE_KEY,
+  SCHEMA_VERSION,
+  fmt,
+  localDateKey,
+  poolMigrationChange,
+  migrateState,
+  createFreshState,
+  checkMonthlyRollover,
+  getCycleStatus,
+  attributionWeek,
+  cycleLabel,
+  saveTransaction,
+  deleteTransaction,
+  applyCoverOverspend,
+  setEnvelopeLimit,
+  addEnvelope,
+  startCycle,
+} from './logic';
 
 import DashboardTab from './components/DashboardTab';
 import BudgetsTab from './components/BudgetsTab';
@@ -20,106 +38,44 @@ import WalletsTab from './components/WalletsTab';
 import ReportsTab from './components/ReportsTab';
 import QuickAddModal from './components/QuickAddModal';
 
-const STORAGE_KEY = 'peso_envelope_data_v3';
+const OWNER_KEY = 'peso_envelope_owner';
 
-const getCurrentMonthKey = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-};
+const poolNotice = ({ before, after }) =>
+  `Na-update ang Unallocated Pool: ₱${fmt(before)} → ₱${fmt(after)} (isinama ang income ngayong buwan at ang mga bayad na bills / hulugan / savings).`;
 
-const createFreshState = () => ({
-  ...INITIAL_DATA,
-  currentMonthKey: getCurrentMonthKey(),
-});
+// Mensahe na ipapakita pagka-load kung may na-adjust ang migration (isang beses kada session)
+let startupNotice = '';
 
-// Reverses (-1) or applies (+1) a transaction's effect on balances, envelopes, bills, debts, and savings
-function applyTransactionEffect(state, tx, direction = 1) {
-  let updatedWallets = [...state.wallets];
-  let updatedEnvelopes = [...state.envelopes];
-  let updatedBills = [...state.bills];
-  let updatedDebts = [...state.debts];
-  let updatedSavings = state.totalSavings || 0;
-
-  if (tx.type === 'expense') {
-    updatedWallets = updatedWallets.map((w) =>
-      w.id === tx.walletId ? { ...w, balance: w.balance - direction * tx.amount } : w
-    );
-    updatedEnvelopes = updatedEnvelopes.map((e) =>
-      e.id === tx.envelopeId ? { ...e, spent: Math.max(0, e.spent + direction * tx.amount) } : e
-    );
-  } else if (tx.type === 'income') {
-    updatedWallets = updatedWallets.map((w) =>
-      w.id === tx.walletId ? { ...w, balance: w.balance + direction * tx.amount } : w
-    );
-  } else if (tx.type === 'transfer') {
-    const totalDeduction = tx.amount + (tx.fee || 0);
-    updatedWallets = updatedWallets.map((w) => {
-      if (w.id === tx.fromWalletId) return { ...w, balance: w.balance - direction * totalDeduction };
-      if (w.id === tx.toWalletId) return { ...w, balance: w.balance + direction * tx.amount };
-      return w;
-    });
-  } else if (tx.type === 'savings_add') {
-    updatedWallets = updatedWallets.map((w) =>
-      w.id === tx.walletId ? { ...w, balance: w.balance - direction * tx.amount } : w
-    );
-    updatedSavings = Math.max(0, updatedSavings + direction * tx.amount);
-  } else if (tx.type === 'savings_withdraw') {
-    updatedWallets = updatedWallets.map((w) =>
-      w.id === tx.walletId ? { ...w, balance: w.balance + direction * tx.amount } : w
-    );
-    updatedSavings = Math.max(0, updatedSavings - direction * tx.amount);
-  } else if (tx.type === 'bill') {
-    updatedWallets = updatedWallets.map((w) =>
-      w.id === tx.walletId ? { ...w, balance: w.balance - direction * tx.amount } : w
-    );
-    updatedBills = updatedBills.map((b) =>
-      b.id === tx.billId ? { ...b, isPaid: direction === 1 } : b
-    );
-  } else if (tx.type === 'debt') {
-    updatedWallets = updatedWallets.map((w) =>
-      w.id === tx.walletId ? { ...w, balance: w.balance - direction * tx.amount } : w
-    );
-    updatedDebts = updatedDebts.map((d) =>
-      d.id === tx.debtId
-        ? { ...d, remainingAmount: Math.max(0, d.remainingAmount - direction * tx.amount) }
-        : d
-    );
+function saveLocal(state) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (err) {
+    console.error('Hindi na-save sa localStorage', err);
   }
-
-  return {
-    ...state,
-    totalSavings: updatedSavings,
-    wallets: updatedWallets,
-    envelopes: updatedEnvelopes,
-    bills: updatedBills,
-    debts: updatedDebts,
-  };
 }
 
-// Auto-spawns recurring monthly bills when calendar enters a new YYYY-MM
-function checkMonthlyRollover(rawState) {
-  const activeMonthKey = getCurrentMonthKey();
-  const merged = { ...INITIAL_DATA, ...rawState };
-
-  if (!merged.currentMonthKey) {
-    return {
-      state: { ...merged, currentMonthKey: activeMonthKey },
-      rolledOver: false,
-    };
+// Safe load + migration ng existing data (luma o bago). Hindi magka-crash kahit sira ang laman.
+function loadInitialState() {
+  let parsed = null;
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      try {
+        parsed = JSON.parse(saved);
+      } catch (err) {
+        console.error('Sirang local data, ginawan ng backup', err);
+        localStorage.setItem(`${STORAGE_KEY}_corrupt_backup`, saved);
+      }
+    }
+  } catch (err) {
+    console.error(err);
   }
-
-  if (merged.currentMonthKey !== activeMonthKey) {
-    return {
-      state: {
-        ...merged,
-        currentMonthKey: activeMonthKey,
-        bills: (merged.bills || []).map((b) => ({ ...b, isPaid: false })),
-      },
-      rolledOver: true,
-    };
-  }
-
-  return { state: merged, rolledOver: false };
+  const base = parsed ? migrateState(parsed) : createFreshState();
+  const change = parsed ? poolMigrationChange(parsed, base) : null;
+  if (change) startupNotice = poolNotice(change);
+  const { state } = checkMonthlyRollover(base);
+  saveLocal(state);
+  return state;
 }
 
 export default function App() {
@@ -131,23 +87,46 @@ export default function App() {
   const [editingTx, setEditingTx] = useState(null);
   const [user, setUser] = useState(null);
   const [toast, setToast] = useState('');
+  const [todayKey, setTodayKey] = useState(localDateKey());
 
-  const [data, setData] = useState(() => {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    const parsed = saved ? JSON.parse(saved) : createFreshState();
-    const { state } = checkMonthlyRollover(parsed);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    return state;
-  });
+  const [data, setData] = useState(loadInitialState);
 
-  const showToast = (msg) => {
+  // Laging pinakabagong data/user, para hindi stale ang mga handler at walang side effects sa loob ng setState
+  const dataRef = useRef(data);
+  const userRef = useRef(null);
+  const toastTimer = useRef(null);
+  const noticeShown = useRef(false);
+
+  const showToast = (msg, ms = 3200) => {
     setToast(msg);
-    setTimeout(() => setToast(''), 3200);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(''), ms);
+  };
+
+  useEffect(() => {
+    if (startupNotice) {
+      noticeShown.current = true;
+      showToast(startupNotice, 8000);
+      startupNotice = '';
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Iisang daan ng pag-save: state + localStorage + (optional) Firestore
+  const commit = (next) => {
+    dataRef.current = next;
+    setData(next);
+    saveLocal(next);
+    const u = userRef.current;
+    if (isFirebaseConfigured && db && u) {
+      setDoc(doc(db, 'users', u.uid), next).catch(console.error);
+    }
   };
 
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) return;
     const unsub = onAuthStateChanged(auth, (currentUser) => {
+      userRef.current = currentUser;
       setUser(currentUser);
     });
     return () => unsub();
@@ -157,56 +136,62 @@ export default function App() {
     if (!isFirebaseConfigured || !db || !user) return;
     const userDocRef = doc(db, 'users', user.uid);
     const unsub = onSnapshot(userDocRef, (snapshot) => {
+      // Huwag i-apply ang "echo" ng sarili nating pending write (iwas revert at lost update)
+      if (snapshot.metadata.hasPendingWrites) return;
+
       if (snapshot.exists()) {
-        const { state, rolledOver } = checkMonthlyRollover(snapshot.data());
+        const raw = snapshot.data();
+        const needsWriteBack = raw.schemaVersion !== SCHEMA_VERSION; // lumang schema -> i-save ang migrated
+        const { state, rolledOver } = checkMonthlyRollover(raw);
+        dataRef.current = state;
         setData(state);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-        if (rolledOver) {
-          setDoc(userDocRef, state).catch(console.error);
+        saveLocal(state);
+        if (needsWriteBack || rolledOver) setDoc(userDocRef, state).catch(console.error);
+        const change = poolMigrationChange(raw, state);
+        if (change && !noticeShown.current) {
+          noticeShown.current = true;
+          showToast(poolNotice(change), 8000);
+        } else if (rolledOver) {
           showToast('New month detected! Monthly bills auto-spawned.');
         }
       } else {
-        const freshState = createFreshState();
-        setData(freshState);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(freshState));
-        setDoc(userDocRef, freshState).catch(console.error);
+        // Cache-only na walang doc ay hindi patunay na wala sa cloud. Hintayin ang server.
+        if (snapshot.metadata.fromCache) return;
+        // Bagong cloud account: gamitin ang local data ng device na ito, maliban kung galing ito sa ibang user.
+        const owner = localStorage.getItem(OWNER_KEY);
+        const seed = owner && owner !== user.uid ? createFreshState() : dataRef.current;
+        commit(seed);
       }
+      localStorage.setItem(OWNER_KEY, user.uid);
     });
     return () => unsub();
   }, [user]);
 
-  const updateState = (updater) => {
-    setData((prev) => {
-      const next = typeof updater === 'function' ? updater(prev) : updater;
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      if (isFirebaseConfigured && db && user) {
-        setDoc(doc(db, 'users', user.uid), next).catch(console.error);
-      }
-      return next;
-    });
-  };
-
-  // Auto-check month rollover when phone/browser tab becomes active again
+  // Bumabalik ang tab / lumilipas ang oras: i-refresh ang araw (cycle) at i-check ang bagong buwan (bills)
   useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        setData((prev) => {
-          const { state, rolledOver } = checkMonthlyRollover(prev);
-          if (rolledOver) {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-            if (isFirebaseConfigured && db && user) {
-              setDoc(doc(db, 'users', user.uid), state).catch(console.error);
-            }
-            showToast('New month detected! Monthly bills auto-spawned.');
-            return state;
-          }
-          return prev;
-        });
+    const tick = () => {
+      setTodayKey(localDateKey());
+      const { state, rolledOver } = checkMonthlyRollover(dataRef.current);
+      if (rolledOver) {
+        commit(state);
+        showToast('New month detected! Monthly bills auto-spawned.');
       }
     };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [user]);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = setInterval(tick, 60 * 1000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      clearInterval(timer);
+    };
+    // commit/showToast ay gumagamit lang ng refs at setters, kaya hindi stale.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const cycleStatus = getCycleStatus(data.cycle, todayKey);
+  const expenseWeek = attributionWeek(cycleStatus);
 
   const handleGoogleLogin = async () => {
     if (!isFirebaseConfigured) {
@@ -222,104 +207,89 @@ export default function App() {
     }
   };
 
+  // Return: null kapag success, o error message (string) kapag hindi na-save.
   const handleSaveTransaction = (txPayload, existingTxId = null) => {
-    updateState((prev) => {
-      if (existingTxId) {
-        const oldTx = prev.transactions.find((t) => t.id === existingTxId);
-        if (!oldTx) return prev;
-
-        const revertedState = applyTransactionEffect(prev, oldTx, -1);
-        const updatedTx = {
-          ...oldTx,
-          ...txPayload,
-          id: oldTx.id,
-          date: oldTx.date,
-        };
-        const appliedState = applyTransactionEffect(revertedState, updatedTx, 1);
-
-        return {
-          ...appliedState,
-          transactions: prev.transactions.map((t) => (t.id === existingTxId ? updatedTx : t)),
-        };
-      }
-
-      const newTx = {
-        id: 'tx-' + Date.now(),
-        date: new Date().toISOString(),
-        ...txPayload,
-      };
-
-      const appliedState = applyTransactionEffect(prev, newTx, 1);
-      return {
-        ...appliedState,
-        transactions: [newTx, ...prev.transactions],
-      };
+    const res = saveTransaction(dataRef.current, txPayload, existingTxId, {
+      now: new Date().toISOString(),
+      status: getCycleStatus(dataRef.current.cycle, localDateKey()),
     });
-
+    if (res.error) return res.error;
+    commit(res.state);
     setPrefillBill(null);
     setPrefillDebt(null);
     setEditingTx(null);
-    showToast(existingTxId ? 'Updated! Na-recalculate na ang balances.' : 'Saved! Nag-update na ang balances.');
+    showToast(
+      existingTxId
+        ? 'Updated! Na-recalculate na ang balances.'
+        : txPayload.type === 'income'
+        ? `Saved! +₱${fmt(txPayload.amount)} napunta sa Unallocated Pool.`
+        : 'Saved! Nag-update na ang balances.'
+    );
+    return null;
   };
 
   const handleDeleteTransaction = (txId) => {
-    updateState((prev) => {
-      const targetTx = prev.transactions.find((t) => t.id === txId);
-      if (!targetTx) return prev;
-
-      const revertedState = applyTransactionEffect(prev, targetTx, -1);
-      return {
-        ...revertedState,
-        transactions: prev.transactions.filter((t) => t.id !== txId),
-      };
-    });
-
+    const res = deleteTransaction(dataRef.current, txId);
+    if (res.error) {
+      showToast(res.error);
+      return res.error;
+    }
+    commit(res.state);
     setEditingTx(null);
     setIsAddOpen(false);
     showToast('Deleted! Naibalik na ang balance.');
+    return null;
   };
 
-  const handleCoverOverspend = (overspentEnvId, deficitAmount) => {
-    updateState((prev) => ({
-      ...prev,
-      envelopes: prev.envelopes.map((env) => {
-        if (env.id === overspentEnvId) {
-          return { ...env, spent: env.spent - deficitAmount };
-        }
-        if (env.isBuffer) {
-          return { ...env, spent: env.spent + deficitAmount };
-        }
-        return env;
-      }),
-    }));
-    showToast(`Covered ₱${deficitAmount.toLocaleString()} from Buffer!`);
+  const handleCoverOverspend = (envId, week) => {
+    const res = applyCoverOverspend(dataRef.current, envId, week);
+    if (res.error) {
+      showToast(res.error);
+      return;
+    }
+    commit(res.state);
+    showToast(`Covered ₱${fmt(res.deficit)} from Week ${week} Buffer!`);
   };
 
-  const handleTriggerWeeklyReset = () => {
-    updateState((prev) => {
-      let sweptTotal = 0;
-      const resetEnvelopes = prev.envelopes.map((env) => {
-        const leftover = Math.max(0, env.limit - env.spent);
-        sweptTotal += leftover;
-        return { ...env, spent: 0 };
-      });
+  // Return: null kapag success, o error message para sa banner ng Envelopes page
+  const handleSetEnvelopeLimit = (envId, week, value) => {
+    const res = setEnvelopeLimit(dataRef.current, envId, week, value, getCycleStatus(dataRef.current.cycle, localDateKey()));
+    if (res.error) return res.error;
+    commit(res.state);
+    return null;
+  };
 
-      showToast(`New week started! Swept ₱${sweptTotal.toLocaleString()} to Leftover Pool.`);
-      return {
-        ...prev,
-        leftoverPool: prev.leftoverPool + sweptTotal,
-        envelopes: resetEnvelopes,
-      };
-    });
+  const handleAddEnvelope = (name, week, amount) => {
+    const res = addEnvelope(dataRef.current, name, week, amount, getCycleStatus(dataRef.current.cycle, localDateKey()));
+    if (res.error) return res.error;
+    commit(res.state);
+    return null;
+  };
+
+  const handleStartCycle = (dateKey) => {
+    const today = localDateKey();
+    const current = dataRef.current;
+    const status = getCycleStatus(current.cycle, today);
+
+    if (status.phase !== 'idle') {
+      const msg =
+        'Mag-Start Week 1 para sa bagong sahod?\n\nMare-reset ang lahat ng targets at spent. Ang natirang budget ay display lang, kaya walang magagalaw sa wallets o transactions. Mananatili ang Unallocated Pool.';
+      if (!window.confirm(msg)) return 'cancelled';
+    }
+
+    const res = startCycle(current, dateKey, today);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast('Week 1 started! Maglaan na mula sa Unallocated Pool.');
+    return null;
   };
 
   const handleResetDemoData = () => {
-    localStorage.removeItem(STORAGE_KEY);
-    const fresh = createFreshState();
-    setData(fresh);
-    if (isFirebaseConfigured && db && user) {
-      setDoc(doc(db, 'users', user.uid), fresh).catch(console.error);
-    }
+    const msg = user
+      ? 'Buburahin ang LOCAL at CLOUD data at ibabalik sa fresh start. Hindi na ito mababawi. Sigurado ka ba?'
+      : 'Buburahin lahat ng local data at ibabalik sa fresh start. Sigurado ka ba?';
+    if (!window.confirm(msg)) return;
+    commit(createFreshState()); // kasama ang cloud, para hindi ma-resurrect ng snapshot ang lumang data
     showToast('Data reset to fresh start!');
   };
 
@@ -342,7 +312,7 @@ export default function App() {
               Peso<span className="text-emerald-400">Envelope</span>
             </h1>
             <p className="text-[11px] font-semibold text-slate-400">
-              Weekly Cycle • {data.weekStartDay} • {data.currentMonthKey}
+              {cycleLabel(cycleStatus)} • {data.currentMonthKey}
             </p>
           </div>
 
@@ -378,7 +348,7 @@ export default function App() {
         </header>
 
         {toast && (
-          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-emerald-400 text-slate-950 text-xs font-extrabold px-4 py-2.5 rounded-full shadow-2xl animate-popIn">
+          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[60] max-w-[92vw] text-center bg-emerald-400 text-slate-950 text-xs font-extrabold px-4 py-2.5 rounded-full shadow-2xl animate-popIn">
             {toast}
           </div>
         )}
@@ -391,9 +361,10 @@ export default function App() {
               debts={data.debts}
               wallets={data.wallets}
               transactions={data.transactions}
-              leftoverPool={data.leftoverPool}
+              unallocatedPool={data.unallocatedPool}
               totalSavings={data.totalSavings}
               currentMonthKey={data.currentMonthKey}
+              cycleStatus={cycleStatus}
               onPayBill={(bill) => openModalWith({ tab: 'bill', bill })}
               onPayDebt={(debt) => openModalWith({ tab: 'debt', debt })}
               onOpenSavingsModal={() => openModalWith({ tab: 'savings' })}
@@ -408,46 +379,22 @@ export default function App() {
               envelopes={data.envelopes}
               bills={data.bills}
               debts={data.debts}
+              wallets={data.wallets}
+              unallocatedPool={data.unallocatedPool}
               leftoverPool={data.leftoverPool}
-              weekStartDay={data.weekStartDay}
-              onChangeWeekStartDay={(day) => updateState((p) => ({ ...p, weekStartDay: day }))}
-              onTriggerWeeklyReset={handleTriggerWeeklyReset}
-              onResetMonthlyBills={() => {
-                updateState((p) => ({
-                  ...p,
-                  currentMonthKey: getCurrentMonthKey(),
-                  bills: p.bills.map((b) => ({ ...b, isPaid: false })),
-                }));
-                showToast('All monthly bills restored for the new month!');
-              }}
+              transactions={data.transactions}
+              cycleStatus={cycleStatus}
+              currentMonthKey={data.currentMonthKey}
+              todayKey={todayKey}
+              onStartCycle={handleStartCycle}
+              onSetEnvelopeLimit={handleSetEnvelopeLimit}
+              onAddEnvelope={handleAddEnvelope}
               onCoverOverspend={handleCoverOverspend}
-              onAddEnvelope={(name, limit) =>
-                updateState((p) => ({
-                  ...p,
-                  envelopes: [
-                    ...p.envelopes,
-                    {
-                      id: 'env-' + Date.now(),
-                      name,
-                      limit,
-                      spent: 0,
-                      isBuffer: false,
-                      icon: 'Utensils',
-                    },
-                  ],
-                }))
-              }
-              onUpdateEnvelopeLimit={(id, limit) =>
-                updateState((p) => ({
-                  ...p,
-                  envelopes: p.envelopes.map((e) => (e.id === id ? { ...e, limit } : e)),
-                }))
-              }
               onAddBill={(name, estimatedAmount, dueDay) =>
-                updateState((p) => ({
-                  ...p,
+                commit({
+                  ...dataRef.current,
                   bills: [
-                    ...p.bills,
+                    ...dataRef.current.bills,
                     {
                       id: 'bill-' + Date.now(),
                       name,
@@ -457,13 +404,13 @@ export default function App() {
                       walletHint: 'GCash',
                     },
                   ],
-                }))
+                })
               }
               onAddDebt={(name, totalAmount, monthlySuggested) =>
-                updateState((p) => ({
-                  ...p,
+                commit({
+                  ...dataRef.current,
                   debts: [
-                    ...p.debts,
+                    ...dataRef.current.debts,
                     {
                       id: 'debt-' + Date.now(),
                       name,
@@ -473,7 +420,7 @@ export default function App() {
                       dueDay: 15,
                     },
                   ],
-                }))
+                })
               }
             />
           )}
@@ -483,16 +430,16 @@ export default function App() {
               wallets={data.wallets}
               totalSavings={data.totalSavings}
               onUpdateWalletBalance={(id, balance) =>
-                updateState((p) => ({
-                  ...p,
-                  wallets: p.wallets.map((w) => (w.id === id ? { ...w, balance } : w)),
-                }))
+                commit({
+                  ...dataRef.current,
+                  wallets: dataRef.current.wallets.map((w) => (w.id === id ? { ...w, balance } : w)),
+                })
               }
               onAddWallet={(name, role, balance) =>
-                updateState((p) => ({
-                  ...p,
+                commit({
+                  ...dataRef.current,
                   wallets: [
-                    ...p.wallets,
+                    ...dataRef.current.wallets,
                     {
                       id: 'w-' + Date.now(),
                       name,
@@ -505,14 +452,19 @@ export default function App() {
                       badgeColor: 'bg-sky-400/20 text-sky-200 border-sky-300/30',
                     },
                   ],
-                }))
+                })
               }
               onOpenSavingsModal={() => openModalWith({ tab: 'savings' })}
             />
           )}
 
           {activeTab === 'reports' && (
-            <ReportsTab envelopes={data.envelopes} transactions={data.transactions} />
+            <ReportsTab
+              envelopes={data.envelopes}
+              transactions={data.transactions}
+              currentMonthKey={data.currentMonthKey}
+              cycleStatus={cycleStatus}
+            />
           )}
         </main>
 
@@ -579,6 +531,8 @@ export default function App() {
           bills={data.bills}
           debts={data.debts}
           totalSavings={data.totalSavings}
+          unallocatedPool={data.unallocatedPool}
+          expenseWeek={expenseWeek}
           initialTab={modalInitialTab}
           prefillBill={prefillBill}
           prefillDebt={prefillDebt}
