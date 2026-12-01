@@ -10,7 +10,16 @@ import {
   Trash2,
   Check,
 } from 'lucide-react';
-import { fmt, envLimit, envSpent, previewPoolDebit } from '../logic';
+import {
+  fmt,
+  envLimit,
+  envSpent,
+  previewPoolDebit,
+  walletShortage,
+  walletsWithoutTx,
+  insufficientMessage,
+  ZERO_AMOUNT_ERROR,
+} from '../logic';
 
 export default function QuickAddModal({
   isOpen,
@@ -41,6 +50,10 @@ export default function QuickAddModal({
   const [error, setError] = useState('');
   const wasOpen = useRef(false);
 
+  // Neutral na default: unang card na sapat ang balance (kung wala, ang unang card). Pwedeng palitan ng user.
+  const pickWalletId = (amt) =>
+    (wallets.find((w) => w.balance >= amt && amt > 0) || wallets[0])?.id || '';
+
   // I-initialize LANG sa mismong pagbukas ng modal.
   // (Dati nagre-run ito sa bawat pagbabago ng wallets/envelopes kaya nabubura ang tina-type mo kapag may sync.)
   useEffect(() => {
@@ -70,17 +83,13 @@ export default function QuickAddModal({
       setTab('bill');
       setAmount(String(prefillBill.estimatedAmount));
       setTitle(prefillBill.name);
-      const matched = wallets.find((w) =>
-        w.name.toLowerCase().includes((prefillBill.walletHint || '').toLowerCase())
-      );
-      if (matched) setWalletId(matched.id);
+      setWalletId(pickWalletId(prefillBill.estimatedAmount));
     } else if (prefillDebt) {
       setTab('debt');
       const suggested = Math.min(prefillDebt.monthlySuggested, prefillDebt.remainingAmount);
       setAmount(String(suggested));
       setTitle(`${prefillDebt.name} (Hulugan)`);
-      const gcash = wallets.find((w) => w.id === 'w-gcash');
-      if (gcash) setWalletId(gcash.id);
+      setWalletId(pickWalletId(suggested));
     } else {
       setTab(initialTab || 'expense');
       setSavingsMode('add');
@@ -88,12 +97,7 @@ export default function QuickAddModal({
       setTitle('');
       setFee('');
       if (envelopes.length > 0) setEnvelopeId(envelopes[0].id);
-      if (initialTab === 'savings') {
-        const maya = wallets.find((w) => w.id === 'w-maya');
-        if (maya) setWalletId(maya.id);
-      } else if (wallets.length > 0) {
-        setWalletId(wallets[0].id);
-      }
+      if (wallets.length > 0) setWalletId(wallets[0].id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
@@ -125,11 +129,20 @@ export default function QuickAddModal({
   const activeDebt =
     prefillDebt || (editingTx?.type === 'debt' ? debts.find((d) => d.id === editingTx.debtId) : null);
 
+  // Live check ng balance ng babawasang card (sa edit, ibinabalik muna ang dating bayad)
+  const numericFee = parseFloat(fee);
+  const checkPayload =
+    view === 'transfer'
+      ? { type: 'transfer', amount: typedAmount, fee: numericFee > 0 ? numericFee : 0, fromWalletId }
+      : { type: poolType, amount: typedAmount, walletId };
+  const liveShortage =
+    typedAmount > 0 ? walletShortage(walletsWithoutTx(wallets, editingTx), checkPayload) : null;
+
   const handleSubmit = (e) => {
     e.preventDefault();
     const numericAmount = parseFloat(amount);
     if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
-      setError('Maglagay ng valid na amount na mas mataas sa 0.');
+      setError(ZERO_AMOUNT_ERROR);
       return;
     }
 
@@ -173,7 +186,6 @@ export default function QuickAddModal({
         setError('Dapat magkaiba ang From at To na card.');
         return;
       }
-      const numericFee = parseFloat(fee);
       if (fee !== '' && (!Number.isFinite(numericFee) || numericFee < 0)) {
         setError('Hindi pwedeng negatibo ang transfer fee.');
         return;
@@ -198,6 +210,13 @@ export default function QuickAddModal({
     }
 
     if (!payload) return;
+
+    // Huwag ituloy kung kulang ang balance ng card (walang magagalaw sa wallets o transactions)
+    const shortage = walletShortage(walletsWithoutTx(wallets, editingTx), payload);
+    if (shortage) {
+      setError(insufficientMessage(shortage));
+      return;
+    }
 
     // Null kapag success, o error message. Huwag isara ang modal kapag may error.
     const err = onSaveTransaction(payload, existingId);
@@ -417,7 +436,7 @@ export default function QuickAddModal({
                 >
                   {wallets.map((w) => (
                     <option key={w.id} value={w.id}>
-                      {w.name} • {w.role} (₱{w.balance.toLocaleString()})
+                      {w.name} (₱{w.balance.toLocaleString()})
                     </option>
                   ))}
                 </select>
@@ -437,7 +456,7 @@ export default function QuickAddModal({
               >
                 {wallets.map((w) => (
                   <option key={w.id} value={w.id}>
-                    {w.name} • {w.role} (₱{w.balance.toLocaleString()})
+                    {w.name} (₱{w.balance.toLocaleString()})
                   </option>
                 ))}
               </select>
@@ -456,7 +475,7 @@ export default function QuickAddModal({
               >
                 {wallets.map((w) => (
                   <option key={w.id} value={w.id}>
-                    {w.name} • {w.role} (₱{w.balance.toLocaleString()})
+                    {w.name} (₱{w.balance.toLocaleString()})
                   </option>
                 ))}
               </select>
@@ -573,7 +592,7 @@ export default function QuickAddModal({
               >
                 {wallets.map((w) => (
                   <option key={w.id} value={w.id}>
-                    {w.name} • {w.role} (₱{w.balance.toLocaleString()})
+                    {w.name} (₱{w.balance.toLocaleString()})
                   </option>
                 ))}
               </select>
@@ -596,6 +615,15 @@ export default function QuickAddModal({
               className="w-full p-3 rounded-xl border border-white/10 bg-slate-900 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-white/30"
             />
           </div>
+
+          {liveShortage && !error && (
+            <div
+              role="alert"
+              className="text-xs font-bold text-amber-100 bg-amber-500/15 border border-amber-400/40 rounded-xl px-3 py-2.5 leading-snug"
+            >
+              {insufficientMessage(liveShortage)}
+            </div>
+          )}
 
           {error && (
             <div

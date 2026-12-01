@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   Plus,
-  Check,
   PiggyBank,
   Wifi,
   CreditCard,
@@ -9,7 +8,9 @@ import {
   Layers,
 } from 'lucide-react';
 
-function PhysicalBankCard({ wallet, isEditing, editVal, setEditVal, onStartEdit, onSaveEdit }) {
+// Neutral ang card: walang fixed role / purpose label at walang manual Adjust.
+// Ang balance ay galing lang sa initial balance at sa mga aktwal na transactions.
+function PhysicalBankCard({ wallet }) {
   return (
     <div
       className={`relative overflow-hidden rounded-2xl p-3.5 bg-gradient-to-br ${
@@ -20,67 +21,25 @@ function PhysicalBankCard({ wallet, isEditing, editVal, setEditVal, onStartEdit,
       <div className="pointer-events-none absolute -left-8 -bottom-8 w-24 h-24 rounded-full bg-black/25 blur-lg" />
 
       <div className="relative z-10 flex flex-col justify-between min-h-[118px]">
-        <div className="flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1.5">
-            <div className="w-7 h-5 rounded-[4px] bg-gradient-to-br from-amber-200 via-yellow-400 to-amber-600 border border-amber-100/50 shadow-inner flex items-center justify-center">
-              <div className="w-4 h-3 border border-amber-900/40 rounded-[1px]" />
-            </div>
-            <Wifi className="w-3.5 h-3.5 text-white/75 rotate-90" />
+        <div className="flex items-center gap-1.5">
+          <div className="w-7 h-5 rounded-[4px] bg-gradient-to-br from-amber-200 via-yellow-400 to-amber-600 border border-amber-100/50 shadow-inner flex items-center justify-center">
+            <div className="w-4 h-3 border border-amber-900/40 rounded-[1px]" />
           </div>
-
-          <span
-            className={`text-[9px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full border truncate max-w-[82px] ${
-              wallet.badgeColor || 'bg-white/15 text-white border-white/20'
-            }`}
-          >
-            {wallet.role}
-          </span>
+          <Wifi className="w-3.5 h-3.5 text-white/75 rotate-90" />
         </div>
 
         <div className="mt-2.5">
-          <div className="text-xs font-black tracking-wide text-white truncate">
-            {wallet.name}
-          </div>
+          <div className="text-xs font-black tracking-wide text-white truncate">{wallet.name}</div>
           <div className="text-[10px] font-mono tracking-wider text-white/75 mt-0.5">
             {wallet.last4 === 'CASH' ? 'CASH' : `•••• ${wallet.last4}`}
           </div>
         </div>
 
-        <div className="mt-2.5 pt-2 border-t border-white/15 flex items-end justify-between gap-1">
-          <div className="min-w-0">
-            <div className="text-[9px] font-bold uppercase tracking-wider text-white/70">
-              Balance
-            </div>
-            {isEditing ? (
-              <div className="flex items-center gap-1 mt-0.5">
-                <input
-                  type="number"
-                  value={editVal}
-                  onChange={(e) => setEditVal(e.target.value)}
-                  className="w-20 px-1.5 py-0.5 text-xs font-black bg-slate-950/90 border border-white/30 text-white rounded-md focus:outline-none"
-                />
-                <button
-                  onClick={() => onSaveEdit(wallet.id)}
-                  className="p-1 bg-white text-slate-950 rounded-md hover:bg-emerald-200 transition shrink-0"
-                >
-                  <Check className="w-3 h-3 stroke-[2.5]" />
-                </button>
-              </div>
-            ) : (
-              <div className="text-base font-black tracking-tight text-white truncate">
-                ₱{wallet.balance.toLocaleString()}
-              </div>
-            )}
+        <div className="mt-2.5 pt-2 border-t border-white/15">
+          <div className="text-[9px] font-bold uppercase tracking-wider text-white/70">Balance</div>
+          <div className="text-base font-black tracking-tight text-white truncate">
+            ₱{wallet.balance.toLocaleString()}
           </div>
-
-          {!isEditing && (
-            <button
-              onClick={() => onStartEdit(wallet)}
-              className="px-2 py-1 rounded-lg bg-black/35 hover:bg-black/55 border border-white/15 text-[10px] font-bold text-white transition active:scale-95 shrink-0"
-            >
-              Adjust
-            </button>
-          )}
         </div>
       </div>
     </div>
@@ -90,36 +49,21 @@ function PhysicalBankCard({ wallet, isEditing, editVal, setEditVal, onStartEdit,
 export default function WalletsTab({
   wallets,
   totalSavings,
-  onUpdateWalletBalance,
   onAddWallet,
   onOpenSavingsModal,
 }) {
-  const [editingId, setEditingId] = useState(null);
-  const [editVal, setEditVal] = useState('');
   const [newName, setNewName] = useState('');
-  const [newRole, setNewRole] = useState('Extra Card');
   const [newBalance, setNewBalance] = useState('');
 
   const totalBalance = wallets.reduce((sum, w) => sum + w.balance, 0);
   const coreCards = wallets.filter((w) => !w.isExtra);
   const extraCards = wallets.filter((w) => w.isExtra);
 
-  const startEdit = (w) => {
-    setEditingId(w.id);
-    setEditVal(String(w.balance));
-  };
-
-  const saveEdit = (id) => {
-    onUpdateWalletBalance(id, parseFloat(editVal) || 0);
-    setEditingId(null);
-  };
-
   const handleAdd = (e) => {
     e.preventDefault();
     if (!newName.trim()) return;
-    onAddWallet(newName.trim(), newRole.trim() || 'Extra Card', parseFloat(newBalance) || 0);
+    onAddWallet(newName.trim(), Math.max(0, parseFloat(newBalance) || 0));
     setNewName('');
-    setNewRole('Extra Card');
     setNewBalance('');
   };
 
@@ -160,15 +104,7 @@ export default function WalletsTab({
 
         <div className="grid grid-cols-2 gap-2.5">
           {coreCards.map((w) => (
-            <PhysicalBankCard
-              key={w.id}
-              wallet={w}
-              isEditing={editingId === w.id}
-              editVal={editVal}
-              setEditVal={setEditVal}
-              onStartEdit={startEdit}
-              onSaveEdit={saveEdit}
-            />
+            <PhysicalBankCard key={w.id} wallet={w} />
           ))}
         </div>
       </div>
@@ -183,15 +119,7 @@ export default function WalletsTab({
 
         <div className="grid grid-cols-2 gap-2.5">
           {extraCards.map((w) => (
-            <PhysicalBankCard
-              key={w.id}
-              wallet={w}
-              isEditing={editingId === w.id}
-              editVal={editVal}
-              setEditVal={setEditVal}
-              onStartEdit={startEdit}
-              onSaveEdit={saveEdit}
-            />
+            <PhysicalBankCard key={w.id} wallet={w} />
           ))}
         </div>
       </div>
@@ -203,26 +131,18 @@ export default function WalletsTab({
         <div className="text-xs font-extrabold text-slate-200 flex items-center gap-1.5">
           <Sparkles className="w-3.5 h-3.5 text-cyan-400" /> Add Another Card / Wallet
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <input
-            type="text"
-            placeholder="Card / Bank name"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            className="p-2.5 text-xs rounded-xl bg-slate-900 border border-white/10 text-white placeholder:text-slate-500"
-          />
-          <input
-            type="text"
-            placeholder="Purpose (e.g. Travel)"
-            value={newRole}
-            onChange={(e) => setNewRole(e.target.value)}
-            className="p-2.5 text-xs rounded-xl bg-slate-900 border border-white/10 text-white placeholder:text-slate-500"
-          />
-        </div>
+        <input
+          type="text"
+          placeholder="Card / Bank name"
+          value={newName}
+          onChange={(e) => setNewName(e.target.value)}
+          className="w-full p-2.5 text-xs rounded-xl bg-slate-900 border border-white/10 text-white placeholder:text-slate-500"
+        />
         <div className="flex gap-2">
           <input
             type="number"
             placeholder="Initial Balance ₱"
+            min="0"
             value={newBalance}
             onChange={(e) => setNewBalance(e.target.value)}
             className="flex-1 p-2.5 text-xs rounded-xl bg-slate-900 border border-white/10 text-white placeholder:text-slate-500"

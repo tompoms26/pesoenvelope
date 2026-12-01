@@ -58,3 +58,9 @@
 1. Gumawa ng libreng project sa [Firebase Console](https://console.firebase.google.com/).
 2. I-enable ang **Authentication (Google Sign-In)** at **Cloud Firestore**.
 3. Kopyahin ang `firebaseConfig` keys at i-paste sa `src/firebase.js`.
+
+## Payday countdown, balance guards at neutral cards
+- **Days Before Payday (Home):** i-set ang payday day(s) kada buwan (hal. 15 at 30) sa **Set**. Nakadepende lang ito sa naka-set na payday at sa petsa ngayon (`min(paydayDay, lastDayOfMonth)`), kaya hindi nagre-reset kapag may pumasok na income o advance na sahod.
+- **Guards:** hindi tinatanggap ang amount na `<= 0`, at hindi tinutuloy ang bayad / expense / savings deposit / transfer kung kulang ang balance ng napiling card.
+- **Neutral cards:** walang fixed role label at walang manual Adjust; ang balance ay initial balance + transactions lang.
+- `npm test` ay nagra-run ng logic tests.

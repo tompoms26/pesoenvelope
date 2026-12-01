@@ -1,4 +1,30 @@
-# PesoEnvelope: bug fix (Unallocated Pool = ₱0, BILLS PAID = −₱0)
+# PesoEnvelope: Payday countdown, compact bills, balance guards, neutral cards
+
+## Mga pagbabago
+1. **DAYS BEFORE PAYDAY (Home):** pinalitan nito ang `TOTAL SAVINGS` card sa tabi ng `WALLETS TOTAL`. May **Set** button/modal para sa payday day(s) kada buwan (hal. 15 at 30, hanggang 4). Naka-save sa state (`paydayDays`), localStorage at Firestore. Ang bilang ay galing lang sa naka-set na payday at sa petsa ngayon, gamit ang `min(paydayDay, lastDayOfMonth)` (hal. 30 -> Feb 28/29). **Hindi ito naaapektuhan ng income, transactions o Start Week 1.** Ang Total Savings ay nasa Wallets tab pa rin (at ang Savings sa Quick Add).
+2. **Upcoming Monthly Bills:** mas compact na cards (3 kasya sa isang view; horizontal scroll pa rin kapag mas marami).
+3. **Debts / Hulugan:** tinanggal ang `Suggested hulugan ... • Due ...` line.
+4. **Zero / invalid amount guard:** ang amount na `<= 0` (o hindi number) ay hindi nagiging transaction; may malinaw na error.
+5. **Insufficient balance guard:** bago ang bayad sa bill / hulugan, expense, savings deposit at transfer (kasama ang fee), chine-check ang balance ng napiling card. Kung kulang, walang magagalaw sa wallets / transactions / pool at lalabas ang available vs kailangan. Sa edit, ibinabalik muna ang dating bayad bago i-check. May live warning din sa Quick Add.
+6. **Neutral na cards:** tinanggal ang `role` labels (Salary Hub, Savings Vault, Bills & Debts, Tithes, Physical Cash, Extra Bank / Digital Bank / E-Wallet) sa cards, dropdowns at Add Card form. Tinatanggal din ng migration ang `role` sa lumang data. Wala nang hardcoded na GCash / Maya na default sa pagbabayad: ang default ay ang unang card na sapat ang balance, at palitan mo kahit kailan.
+7. **Tinanggal ang manual Adjust** sa Wallets. Ang balance ay initial balance + transactions lang.
+
+## Hindi ginalaw
+`schemaVersion` (nananatiling **6**, gaya ng nasa zip), Unallocated Pool logic, `rebalancePool`, Firestore sync (`commit` / `onSnapshot`), at ang dark neon glassmorphism UI. Ang `paydayDays` ay idinagdag sa migration nang walang schema bump (idempotent; ang lumang data ay default na `[]`).
+
+## Mga binagong file
+`src/logic.js`, `src/initialData.js`, `src/App.jsx`, `src/components/DashboardTab.jsx`, `src/components/WalletsTab.jsx`, `src/components/QuickAddModal.jsx`, bagong `src/components/PaydayModal.jsx`, bagong `tests/`, `package.json` (`npm test` script), `CHANGES.md`.
+
+## Paano i-test
+- `npm install` -> `npm run dev`; `npm test` para sa logic tests (15 tests: payday, zero amount, balance guard, pool).
+- Home -> **Set** sa Days Before Payday -> 15 at 30 -> Save. Mag-log ng income: hindi magbabago ang bilang.
+- Pay Now sa bill na mas malaki sa balance ng card -> may warning at walang nagbabago.
+
+---
+
+# Nakaraang update (schema 6)
+
+## PesoEnvelope: bug fix (Unallocated Pool = ₱0, BILLS PAID = −₱0)
 
 ## Ano ang sanhi (na-reproduce ko sa totoong logic)
 Ang income at bill mo ay na-log **bago** ang update na may Unallocated Pool:

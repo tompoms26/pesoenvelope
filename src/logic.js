@@ -90,6 +90,63 @@ export const formatDateKey = (key) => {
 };
 
 /* ------------------------------------------------------------------ */
+/* Payday countdown                                                    */
+/* Nakadepende LAMANG sa naka-set na payday day(s) at sa petsa ngayon. */
+/* Hindi ito ginagalaw ng income, transactions, o Start Week 1.        */
+/* ------------------------------------------------------------------ */
+export const MAX_PAYDAYS = 4;
+
+const lastDayOfMonth = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate(); // m = 1..12
+
+const validPaydayDays = (input) => {
+  const days = new Set();
+  for (const v of Array.isArray(input) ? input : []) {
+    const n = typeof v === 'number' ? v : parseInt(v, 10);
+    if (Number.isInteger(n) && n >= 1 && n <= 31) days.add(n);
+  }
+  return [...days].sort((a, b) => a - b);
+};
+
+/** Linisin ang listahan: integers 1-31, walang duplicate, pataas ang ayos, hanggang MAX_PAYDAYS. */
+export const sanitizePaydayDays = (input) => validPaydayDays(input).slice(0, MAX_PAYDAYS);
+
+/**
+ * Ilang araw bago ang susunod na payday.
+ * Ang payday day na lampas sa haba ng buwan ay ginagawang huling araw ng buwan:
+ * min(paydayDay, lastDayOfMonth). Hal. 30 -> Feb 28/29.
+ * Return null kung walang naka-set. days = 0 kapag ngayon mismo ang payday.
+ */
+export function daysBeforePayday(paydayDays, today = localDateKey()) {
+  const days = sanitizePaydayDays(paydayDays);
+  if (days.length === 0 || !isValidDateKey(today)) return null;
+  const { y, m, d } = parseKey(today);
+  let best = null;
+  for (const day of days) {
+    // Ngayong buwan, tapos susunod na buwan (sapat na ito: laging may payday sa loob ng ~31 araw)
+    for (const offset of [0, 1]) {
+      const mm = m + offset;
+      const yy = y + Math.floor((mm - 1) / 12);
+      const month = ((mm - 1) % 12) + 1;
+      const effective = Math.min(day, lastDayOfMonth(yy, month));
+      const key = `${yy}-${pad(month)}-${pad(effective)}`;
+      if (key < today) continue;
+      const diff = daysBetween(today, key);
+      if (!best || diff < best.days) best = { days: diff, date: key, paydayDay: day };
+      break;
+    }
+  }
+  return best;
+}
+
+/** I-set ang payday day(s). Return { state } o { error }. */
+export function setPaydayDays(prev, input) {
+  const days = validPaydayDays(input);
+  if (days.length === 0) return { error: 'Maglagay ng kahit isang payday (1 hanggang 31).' };
+  if (days.length > MAX_PAYDAYS) return { error: `Hanggang ${MAX_PAYDAYS} payday lang kada buwan.` };
+  return { state: { ...prev, paydayDays: days } };
+}
+
+/* ------------------------------------------------------------------ */
 /* Cycle: Week 1 (Day 1-7) -> Week 2 (Day 8-14) -> Ended (Day 15+)      */
 /* Walang auto-restart. Manual "Start Week 1" lang.                    */
 /* ------------------------------------------------------------------ */
@@ -367,10 +424,12 @@ export function migrateState(raw, opts = {}) {
     leftoverPool: Math.max(0, r2(num(merged.leftoverPool))),
     totalSavings: Math.max(0, r2(num(merged.totalSavings))),
     unallocatedPool: Math.max(0, r2(num(merged.unallocatedPool))),
-    wallets: (Array.isArray(merged.wallets) ? merged.wallets : []).map((w) => ({
+    // Neutral ang bawat card: tinatanggal ang dating fixed role / purpose label (Salary Hub, Savings Vault, atbp.)
+    wallets: (Array.isArray(merged.wallets) ? merged.wallets : []).map(({ role, ...w }) => ({
       ...w,
       balance: num(w.balance),
     })),
+    paydayDays: sanitizePaydayDays(merged.paydayDays),
     envelopes: (Array.isArray(merged.envelopes) ? merged.envelopes : []).map(migrateEnvelope),
     bills: (Array.isArray(merged.bills) ? merged.bills : []).map((b) => ({
       ...b,
@@ -523,13 +582,65 @@ export function applyTransactionEffect(state, tx, direction = 1) {
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* Amount at wallet balance guards                                      */
+/* ------------------------------------------------------------------ */
+export const ZERO_AMOUNT_ERROR = 'Hindi pwedeng ₱0 o negatibo ang amount. Maglagay ng amount na mas mataas sa ₱0.';
+
+/** Ang wallet at halagang kailangang mabawas para sa isang transaction (null kung walang babawasan sa wallet). */
+export function walletDebitFor(tx) {
+  const amt = r2(num(tx?.amount));
+  switch (tx?.type) {
+    case 'expense':
+    case 'bill':
+    case 'debt':
+    case 'savings_add':
+      return { walletId: tx.walletId, required: amt };
+    case 'transfer':
+      return { walletId: tx.fromWalletId, required: r2(amt + Math.max(0, num(tx.fee))) };
+    default:
+      return null; // income at savings_withdraw ay nagdadagdag lang sa wallet
+  }
+}
+
+/** { wallet, required, available } kapag kulang ang balance ng babawasang wallet, o null kung sapat. */
+export function walletShortage(wallets, tx) {
+  const debit = walletDebitFor(tx);
+  if (!debit) return null;
+  const wallet = (wallets || []).find((w) => w.id === debit.walletId);
+  if (!wallet) return null;
+  const available = r2(num(wallet.balance));
+  return available + EPS >= debit.required ? null : { wallet, required: debit.required, available };
+}
+
+export const insufficientMessage = ({ wallet, required, available }) =>
+  `Kulang ang balance ng ${wallet.name}. Available: ₱${fmt(available)} • Kailangan: ₱${fmt(required)} ` +
+  `(kulang ng ₱${fmt(r2(required - available))}). Pumili ng ibang card / wallet o i-transfer muna ang pera.`;
+
+/** Mga balance ng wallets kung wala ang transaction na ito (para sa live check habang ine-edit). */
+export function walletsWithoutTx(wallets, tx) {
+  if (!tx) return wallets;
+  const mini = {
+    wallets,
+    envelopes: [],
+    bills: [],
+    debts: [],
+    cycle: { id: tx.cycleId ?? 'legacy' },
+    currentMonthKey: '',
+    totalSavings: 0,
+    unallocatedPool: 0,
+    leftoverPool: 0,
+  };
+  return applyTransactionEffect(mini, tx, -1).wallets;
+}
+
 /**
  * Save (bago o edit) ng transaction.
  * Return: { state, tx } kapag valid, o { error } (walang binabago) kapag hindi.
  */
 export function saveTransaction(prev, payload, existingId = null, ctx = {}) {
   const amount = r2(payload?.amount);
-  if (!Number.isFinite(amount) || amount <= 0) return { error: 'Maglagay ng valid na amount.' };
+  if (!Number.isFinite(amount) || amount <= 0) return { error: ZERO_AMOUNT_ERROR };
 
   if (payload?.type === 'leftover') {
     return { error: 'Hindi na sinusuportahan ang Leftover transaction: display lang na ang leftover.' };
@@ -561,6 +672,10 @@ export function saveTransaction(prev, payload, existingId = null, ctx = {}) {
     if (!bill) return { error: 'Hindi mahanap ang bill.' };
     if (bill.isPaid) return { error: 'Bayad na ang bill na ito ngayong buwan.' };
   }
+
+  // Sapat ba ang balance ng wallet na babawasan? (Sa edit, ibinalik na ng `base` ang dating bayad.)
+  const shortage = walletShortage(base.wallets, clean);
+  if (shortage) return { error: insufficientMessage(shortage) };
 
   let tx;
   if (oldTx) {

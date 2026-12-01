@@ -18,13 +18,14 @@ export const INITIAL_DATA = {
   // Legacy (display lang): dating swept leftover. Hindi na ginagamit at hindi nagagalaw ang wallets.
   leftoverPool: 0,
   totalSavings: 0,
+  // Payday day(s) ng buwan (hal. [15, 30]). Para lang sa countdown ng DAYS BEFORE PAYDAY; walang epekto sa pera.
+  paydayDays: [],
   wallets: [
-    // Primary Core Cards
+    // Primary Core Cards (neutral: walang fixed role / purpose, ang user ang magpapasya)
     {
       id: 'w-gotyme',
       name: 'GoTyme Bank',
       type: 'bank',
-      role: 'Salary Hub',
       last4: '4821',
       balance: 0,
       isExtra: false,
@@ -35,7 +36,6 @@ export const INITIAL_DATA = {
       id: 'w-maya',
       name: 'Maya',
       type: 'savings',
-      role: 'Savings Vault',
       last4: '9034',
       balance: 0,
       isExtra: false,
@@ -46,7 +46,6 @@ export const INITIAL_DATA = {
       id: 'w-gcash',
       name: 'GCash',
       type: 'ewallet',
-      role: 'Bills & Debts',
       last4: '7712',
       balance: 0,
       isExtra: false,
@@ -57,7 +56,6 @@ export const INITIAL_DATA = {
       id: 'w-hellomoney',
       name: 'HelloMoney',
       type: 'ewallet',
-      role: 'Tithes',
       last4: '3189',
       balance: 0,
       isExtra: false,
@@ -68,7 +66,6 @@ export const INITIAL_DATA = {
       id: 'w-cash',
       name: 'Cash on Hand',
       type: 'cash',
-      role: 'Physical Cash',
       last4: 'CASH',
       balance: 0,
       isExtra: false,
@@ -81,7 +78,6 @@ export const INITIAL_DATA = {
       id: 'w-unionbank',
       name: 'UnionBank',
       type: 'bank',
-      role: 'Extra Bank',
       last4: '6509',
       balance: 0,
       isExtra: true,
@@ -92,7 +88,6 @@ export const INITIAL_DATA = {
       id: 'w-maribank',
       name: 'MariBank',
       type: 'bank',
-      role: 'Extra Digital Bank',
       last4: '1128',
       balance: 0,
       isExtra: true,
@@ -103,7 +98,6 @@ export const INITIAL_DATA = {
       id: 'w-grabpay',
       name: 'GrabPay',
       type: 'ewallet',
-      role: 'Extra E-Wallet',
       last4: '8840',
       balance: 0,
       isExtra: true,

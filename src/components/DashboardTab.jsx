@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Wallet,
   PiggyBank,
+  CalendarDays,
   TrendingUp,
   TrendingDown,
   CalendarClock,
@@ -10,7 +11,6 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   Sparkles,
-  Plus,
   Pencil,
   Trash2,
 } from 'lucide-react';
@@ -21,7 +21,10 @@ import {
   displayWeek as getDisplayWeek,
   weekTotals,
   cycleLabel,
+  daysBeforePayday,
+  formatDateKey,
 } from '../logic';
+import PaydayModal from './PaydayModal';
 
 export default function DashboardTab({
   envelopes,
@@ -30,17 +33,22 @@ export default function DashboardTab({
   wallets,
   transactions,
   unallocatedPool = 0,
-  totalSavings,
+  paydayDays = [],
+  todayKey,
   currentMonthKey,
   cycleStatus,
+  onSetPaydayDays,
   onPayBill,
   onPayDebt,
-  onOpenSavingsModal,
   onGoToEnvelopes,
   onEditTransaction,
   onDeleteTransaction,
 }) {
   const [showAllTx, setShowAllTx] = useState(false);
+  const [isPaydayOpen, setIsPaydayOpen] = useState(false);
+
+  // Countdown: nakadepende lang sa naka-set na payday day(s) at sa petsa ngayon (hindi sa income)
+  const payday = daysBeforePayday(paydayDays, todayKey);
 
   // Ipinapakita ang aktibong week ng cycle (Week 2 pa rin kapag Cycle Ended, hanggang may bagong Start)
   const displayWeek = getDisplayWeek(cycleStatus);
@@ -138,21 +146,31 @@ export default function DashboardTab({
               </div>
             </div>
 
-            <div className="bg-gradient-to-br from-amber-400/15 to-orange-500/10 border border-amber-300/25 rounded-2xl p-3 flex items-center justify-between">
-              <div>
-                <div className="text-[10px] font-bold uppercase text-amber-300 flex items-center gap-1">
-                  <PiggyBank className="w-3 h-3" /> Total Savings
+            <div className="bg-gradient-to-br from-sky-400/15 to-indigo-500/10 border border-sky-300/25 rounded-2xl p-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] font-bold uppercase text-sky-300 flex items-center gap-1 whitespace-nowrap">
+                  <CalendarDays className="w-3 h-3 shrink-0" /> Days Before Payday
                 </div>
-                <div className="text-base font-extrabold text-amber-200 mt-0.5">
-                  ₱{totalSavings.toLocaleString()}
-                </div>
+                {payday ? (
+                  <>
+                    <div className="text-base font-extrabold text-sky-100 mt-0.5">
+                      {payday.days === 0 ? 'Payday today!' : `${payday.days} ${payday.days === 1 ? 'day' : 'days'}`}
+                    </div>
+                    <div className="text-[10px] text-slate-400 truncate">Next: {formatDateKey(payday.date)}</div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-base font-extrabold text-slate-300 mt-0.5">Not set</div>
+                    <div className="text-[10px] text-slate-400 truncate">I-set ang payday</div>
+                  </>
+                )}
               </div>
               <button
-                onClick={onOpenSavingsModal}
-                title="Add / Withdraw Savings"
-                className="p-2 rounded-xl bg-amber-400 text-slate-950 hover:bg-amber-300 transition shadow-md active:scale-95"
+                onClick={() => setIsPaydayOpen(true)}
+                title="Set Payday"
+                className="px-3 py-1.5 rounded-xl bg-sky-400 text-slate-950 hover:bg-sky-300 transition shadow-md active:scale-95 text-[11px] font-extrabold shrink-0"
               >
-                <Plus className="w-4 h-4 stroke-[2.5]" />
+                Set
               </button>
             </div>
           </div>
@@ -199,28 +217,26 @@ export default function DashboardTab({
             </p>
           </div>
         ) : (
-          <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+          <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
             {unpaidBills.map((bill) => (
               <div
                 key={bill.id}
-                className="min-w-[205px] glass-card border border-white/10 hover:border-amber-400/40 rounded-2xl p-3.5 shadow-lg flex flex-col justify-between shrink-0 transition"
+                className="w-[calc((100%_-_1rem)/3)] min-w-[112px] glass-card border border-white/10 hover:border-amber-400/40 rounded-xl p-2.5 shadow-lg flex flex-col justify-between shrink-0 transition"
               >
-                <div>
-                  <span className="inline-block text-[10px] font-extrabold text-amber-300 bg-amber-400/15 border border-amber-400/25 px-2 py-0.5 rounded-md mb-2">
-                    Due Every {ordinal(bill.dueDay)}
+                <div className="min-w-0">
+                  <span className="inline-block text-[9px] font-extrabold text-amber-300 bg-amber-400/15 border border-amber-400/25 px-1.5 py-0.5 rounded-md mb-1.5 whitespace-nowrap">
+                    Every {ordinal(bill.dueDay)}
                   </span>
-                  <div className="text-sm font-bold text-white truncate">{bill.name}</div>
-                  <div className="text-lg font-black text-amber-200 mt-0.5">
+                  <div className="text-xs font-bold text-white truncate">{bill.name}</div>
+                  <div className="text-sm font-black text-amber-200 mt-0.5 truncate">
                     ~₱{bill.estimatedAmount.toLocaleString()}
                   </div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">
-                    Est. amount • {bill.walletHint}
-                  </div>
+                  <div className="text-[9px] text-slate-400 mt-0.5">Est. amount</div>
                 </div>
 
                 <button
                   onClick={() => onPayBill(bill)}
-                  className="mt-3 w-full py-2 bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-110 text-slate-950 text-xs font-extrabold rounded-xl transition active:scale-95"
+                  className="mt-2 w-full py-1.5 bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-110 text-slate-950 text-[11px] font-extrabold rounded-lg transition active:scale-95"
                 >
                   Pay Now
                 </button>
@@ -270,9 +286,6 @@ export default function DashboardTab({
                           ₱{debt.remainingAmount.toLocaleString()}
                         </span>{' '}
                         of ₱{debt.totalAmount.toLocaleString()}
-                      </div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">
-                        Suggested hulugan: ~₱{debt.monthlySuggested.toLocaleString()} • Due {ordinal(debt.dueDay)}
                       </div>
                     </div>
 
@@ -430,6 +443,13 @@ export default function DashboardTab({
           </div>
         )}
       </div>
+
+      <PaydayModal
+        isOpen={isPaydayOpen}
+        onClose={() => setIsPaydayOpen(false)}
+        paydayDays={paydayDays}
+        onSave={onSetPaydayDays}
+      />
     </div>
   );
 }

@@ -30,6 +30,7 @@ import {
   setEnvelopeLimit,
   addEnvelope,
   startCycle,
+  setPaydayDays,
 } from './logic';
 
 import DashboardTab from './components/DashboardTab';
@@ -284,6 +285,15 @@ export default function App() {
     return null;
   };
 
+  // Return: null kapag success, o error message. Sine-save sa state, localStorage at Firestore.
+  const handleSetPaydayDays = (days) => {
+    const res = setPaydayDays(dataRef.current, days);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast('Payday saved!');
+    return null;
+  };
+
   const handleResetDemoData = () => {
     const msg = user
       ? 'Buburahin ang LOCAL at CLOUD data at ibabalik sa fresh start. Hindi na ito mababawi. Sigurado ka ba?'
@@ -362,12 +372,13 @@ export default function App() {
               wallets={data.wallets}
               transactions={data.transactions}
               unallocatedPool={data.unallocatedPool}
-              totalSavings={data.totalSavings}
+              paydayDays={data.paydayDays}
+              todayKey={todayKey}
               currentMonthKey={data.currentMonthKey}
               cycleStatus={cycleStatus}
+              onSetPaydayDays={handleSetPaydayDays}
               onPayBill={(bill) => openModalWith({ tab: 'bill', bill })}
               onPayDebt={(debt) => openModalWith({ tab: 'debt', debt })}
-              onOpenSavingsModal={() => openModalWith({ tab: 'savings' })}
               onGoToEnvelopes={() => setActiveTab('budgets')}
               onEditTransaction={(tx) => openModalWith({ tx })}
               onDeleteTransaction={handleDeleteTransaction}
@@ -401,7 +412,6 @@ export default function App() {
                       estimatedAmount,
                       dueDay,
                       isPaid: false,
-                      walletHint: 'GCash',
                     },
                   ],
                 })
@@ -429,13 +439,7 @@ export default function App() {
             <WalletsTab
               wallets={data.wallets}
               totalSavings={data.totalSavings}
-              onUpdateWalletBalance={(id, balance) =>
-                commit({
-                  ...dataRef.current,
-                  wallets: dataRef.current.wallets.map((w) => (w.id === id ? { ...w, balance } : w)),
-                })
-              }
-              onAddWallet={(name, role, balance) =>
+              onAddWallet={(name, balance) =>
                 commit({
                   ...dataRef.current,
                   wallets: [
@@ -444,7 +448,6 @@ export default function App() {
                       id: 'w-' + Date.now(),
                       name,
                       type: 'ewallet',
-                      role,
                       last4: String(Math.floor(1000 + Math.random() * 9000)),
                       balance,
                       isExtra: true,
