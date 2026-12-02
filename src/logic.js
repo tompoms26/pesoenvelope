@@ -403,6 +403,12 @@ function migrateEnvelope(e) {
   };
 }
 
+/** Ang Buffer envelope ay laging nasa pinakababa. Stable: hindi nagbabago ang ayos ng iba. */
+export const sortBufferLast = (envelopes) => [
+  ...envelopes.filter((e) => !e.isBuffer),
+  ...envelopes.filter((e) => e.isBuffer),
+];
+
 function migrateCycle(c) {
   // Ang dating `leftover` markers (galing sa nakaraang bersyon) ay tinatanggal: wala na itong gamit.
   return {
@@ -430,7 +436,7 @@ export function migrateState(raw, opts = {}) {
       balance: num(w.balance),
     })),
     paydayDays: sanitizePaydayDays(merged.paydayDays),
-    envelopes: (Array.isArray(merged.envelopes) ? merged.envelopes : []).map(migrateEnvelope),
+    envelopes: sortBufferLast((Array.isArray(merged.envelopes) ? merged.envelopes : []).map(migrateEnvelope)),
     bills: (Array.isArray(merged.bills) ? merged.bills : []).map((b) => ({
       ...b,
       estimatedAmount: num(b.estimatedAmount),
@@ -767,9 +773,24 @@ export function setEnvelopeLimit(prev, envId, week, value, status = getCycleStat
   };
 }
 
+export const MAX_ENVELOPE_NAME = 30;
+
+/**
+ * Validation ng pangalan ng envelope: hindi blangko, hindi masyadong mahaba, at walang kapareho
+ * (hindi case-sensitive) sa ibang envelope. Return error message, o null kung ok.
+ */
+export function envelopeNameError(envelopes, name, exceptId = null) {
+  const clean = String(name || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return 'Maglagay ng pangalan ng envelope.';
+  if (clean.length > MAX_ENVELOPE_NAME) return `Hanggang ${MAX_ENVELOPE_NAME} characters lang ang pangalan ng envelope.`;
+  const dup = envelopes.find((e) => e.id !== exceptId && String(e.name).trim().toLowerCase() === clean.toLowerCase());
+  return dup ? `May envelope na may pangalang "${dup.name}". Pumili ng ibang pangalan.` : null;
+}
+
 export function addEnvelope(prev, name, week, amount = 0, status = getCycleStatus(prev.cycle)) {
-  const trimmed = String(name || '').trim();
-  if (!trimmed) return { error: 'Maglagay ng pangalan ng envelope.' };
+  const nameErr = envelopeNameError(prev.envelopes, name);
+  if (nameErr) return { error: nameErr };
+  const trimmed = String(name).replace(/\s+/g, ' ').trim();
   const target = r2(amount || 0);
   if (!Number.isFinite(target) || target < 0) return { error: 'Maglagay ng valid na amount.' };
 
@@ -781,9 +802,52 @@ export function addEnvelope(prev, name, week, amount = 0, status = getCycleStatu
     isBuffer: false,
     icon: 'Utensils',
   };
-  const withEnv = { ...prev, envelopes: [...prev.envelopes, env] };
+  // Papasok bago ang Buffer: laging nasa pinakababa ang Buffer
+  const withEnv = { ...prev, envelopes: sortBufferLast([...prev.envelopes, env]) };
   if (target === 0) return { state: withEnv };
   return setEnvelopeLimit(withEnv, env.id, week, target, status);
+}
+
+/** I-rename ang envelope. Ang limits, spent at isBuffer ay hindi ginagalaw. */
+export function renameEnvelope(prev, envId, name) {
+  const env = prev.envelopes.find((e) => e.id === envId);
+  if (!env) return { error: 'Hindi mahanap ang envelope.' };
+  const nameErr = envelopeNameError(prev.envelopes, name, envId);
+  if (nameErr) return { error: nameErr };
+  const clean = String(name).replace(/\s+/g, ' ').trim();
+  if (clean === env.name) return { state: prev };
+  return {
+    state: { ...prev, envelopes: prev.envelopes.map((e) => (e.id === envId ? { ...e, name: clean } : e)) },
+  };
+}
+
+/**
+ * Ang halagang babalik sa Unallocated Pool kapag dinelete ang envelope: ang HINDI PA NAGASTOS na allocation
+ * (limit - spent, hindi bababa sa 0) ng mga week na pwede pang baguhin. Ang nagastos na ay wala na sa wallets,
+ * at ang tapos na week ay naka-lock (hindi ibinabalik sa pool, gaya ng leftover pagkatapos ng cycle).
+ */
+export function envelopeRefund(env, status) {
+  const weeks = editableWeeks(status);
+  const part = (w) => (weeks.includes(w) ? Math.max(0, r2(envLimit(env, w) - envSpent(env, w))) : 0);
+  const week1 = part(1);
+  const week2 = part(2);
+  return { week1, week2, total: r2(week1 + week2) };
+}
+
+/** I-delete ang envelope (hindi pwede ang Buffer). Ang refund ay babalik sa Unallocated Pool. */
+export function deleteEnvelope(prev, envId, status = getCycleStatus(prev.cycle)) {
+  const env = prev.envelopes.find((e) => e.id === envId);
+  if (!env) return { error: 'Hindi mahanap ang envelope.' };
+  if (env.isBuffer) return { error: 'Hindi pwedeng i-delete ang Buffer envelope.' };
+  const refund = envelopeRefund(env, status);
+  return {
+    refund: refund.total,
+    state: rebalancePool({
+      ...prev,
+      unallocatedPool: r2(num(prev.unallocatedPool) + refund.total),
+      envelopes: sortBufferLast(prev.envelopes.filter((e) => e.id !== envId)),
+    }),
+  };
 }
 
 /** Cover overspend ng isang envelope gamit ang Buffer ng PAREHONG week. */

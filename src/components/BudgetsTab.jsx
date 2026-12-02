@@ -14,6 +14,10 @@ import {
   PlayCircle,
   PiggyBank,
   AlertTriangle,
+  Pencil,
+  Trash2,
+  Check,
+  X,
 } from 'lucide-react';
 import {
   fmt,
@@ -26,9 +30,11 @@ import {
   finishedWeeks,
   formatDateKey,
   ordinal,
-  priorityPaid,
   poolShortfall,
+  envelopeRefund,
+  MAX_ENVELOPE_NAME,
 } from '../logic';
+import { numericInputProps } from './numericInput';
 
 const ICON_MAP = {
   Utensils,
@@ -69,6 +75,7 @@ function TargetInput({ value, onCommit }) {
       inputMode="decimal"
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
+      {...numericInputProps}
       onBlur={commit}
       onKeyDown={(e) => {
         if (e.key === 'Enter') e.currentTarget.blur();
@@ -92,6 +99,8 @@ export default function BudgetsTab({
   onStartCycle,
   onSetEnvelopeLimit,
   onAddEnvelope,
+  onRenameEnvelope,
+  onDeleteEnvelope,
   onCoverOverspend,
   onAddBill,
   onAddDebt,
@@ -104,6 +113,8 @@ export default function BudgetsTab({
   const [startDate, setStartDate] = useState(todayKey);
   const [startError, setStartError] = useState('');
 
+  const [editingEnvId, setEditingEnvId] = useState(null);
+  const [editEnvName, setEditEnvName] = useState('');
   const [newEnvName, setNewEnvName] = useState('');
   const [newEnvLimit, setNewEnvLimit] = useState('');
   const [newBillName, setNewBillName] = useState('');
@@ -163,6 +174,41 @@ export default function BudgetsTab({
     setAllocError('');
     setNewEnvName('');
     setNewEnvLimit('');
+  };
+
+  const startRename = (env) => {
+    setEditingEnvId(env.id);
+    setEditEnvName(env.name);
+    setAllocError('');
+  };
+
+  const cancelRename = () => {
+    setEditingEnvId(null);
+    setEditEnvName('');
+  };
+
+  const saveRename = () => {
+    const err = onRenameEnvelope(editingEnvId, editEnvName);
+    if (err) {
+      flashError(err);
+      return;
+    }
+    setAllocError('');
+    cancelRename();
+  };
+
+  const handleDeleteEnvelope = (env) => {
+    const refund = envelopeRefund(env, cycleStatus);
+    const msg =
+      refund.total > 0
+        ? `I-delete ang "${env.name}"?\n\nMay ₱${fmt(refund.total)} pang hindi nagagastos na nakalaan dito` +
+          ` (Week 1: ₱${fmt(refund.week1)}, Week 2: ₱${fmt(refund.week2)}). Kapag itinuloy, babalik ang ₱${fmt(refund.total)} sa Unallocated Pool.` +
+          `\n\nMananatili sa Recent Transactions ang mga nagastos na rito.`
+        : `I-delete ang "${env.name}"?\n\nWalang nakalaang halaga na maibabalik sa Unallocated Pool. Mananatili sa Recent Transactions ang mga nagastos na rito.`;
+    if (!window.confirm(msg)) return;
+    const err = onDeleteEnvelope(env.id);
+    if (err) flashError(err);
+    else if (editingEnvId === env.id) cancelRename();
   };
 
   const openStartPanel = () => {
@@ -238,9 +284,6 @@ export default function BudgetsTab({
   const elapsed = phase === 'idle' ? 0 : Math.min(14, cycleStatus.dayNumber);
 
   const zeroBased = unallocatedPool <= 0.005 && totalAllocated > 0;
-  // Aktuwal na binayad ngayong buwan (bills / hulugan / savings). Ang buwan ay galing sa orasan ng device.
-  const activeMonth = (todayKey || '').slice(0, 7) || currentMonthKey;
-  const paid = priorityPaid(transactions, activeMonth);
   // Bayad na hindi pa sakop ng pool (kusang aayusin pagdating ng Income / pagbawas ng allocation)
   const unfunded = poolShortfall(transactions);
   const selectedTotals = totals[selectedWeek];
@@ -276,31 +319,16 @@ export default function BudgetsTab({
           <div className="text-xs text-slate-400">pera na wala pang trabaho</div>
         </div>
 
-        <p className="text-[11px] text-slate-400 leading-snug">
-          {zeroBased
-            ? 'Lahat ng pera may trabaho na. Madadagdagan ito kapag may bagong Income.'
-            : 'Income − bills − hulugan − savings − allocations. Ilaan ang natitira sa Week 1 at Week 2 sa ibaba hanggang maging ₱0. Ang hindi pa nailaan ay naka-carry over.'}
-        </p>
+        {zeroBased && (
+          <p className="text-[11px] text-slate-400 leading-snug">
+            Lahat ng pera may trabaho na. Madadagdagan ito kapag may bagong Income.
+          </p>
+        )}
 
-        <div className="grid grid-cols-3 gap-2 pt-3 mt-3 border-t border-white/10 text-xs">
-          {[
-            ['Bills', paid.bill],
-            ['Hulugan', paid.debt],
-            ['Savings', paid.savings],
-          ].map(([label, amount]) => (
-            <div key={label} className="bg-slate-950/50 border border-white/10 rounded-xl px-2.5 py-2">
-              <div className="text-[10px] font-bold uppercase text-slate-400">{label} paid</div>
-              <div className="text-sm font-black text-amber-200">−₱{fmt(amount)}</div>
-            </div>
-          ))}
-        </div>
-        <p className="text-[10px] text-slate-500 mt-1.5">
-          Binayad ngayong buwan ({activeMonth}). Ibinabawas ito sa pool.
-        </p>
         {unfunded > 0.005 && (
           <div
             role="status"
-            className="mt-2 text-[11px] text-amber-100 bg-amber-500/10 border border-amber-400/30 rounded-xl px-3 py-2 leading-snug"
+            className="mt-3 text-[11px] text-amber-100 bg-amber-500/10 border border-amber-400/30 rounded-xl px-3 py-2 leading-snug"
           >
             May ₱{fmt(unfunded)} na bayad (bills / hulugan / savings) na hindi pa sakop ng pool. Kusa itong ibabawas pagdating ng bagong
             Income o kapag binawasan mo ang allocations.
@@ -472,6 +500,31 @@ export default function BudgetsTab({
           </div>
         )}
 
+        {/* ===== NATIRANG BUDGET (display lang) ===== */}
+        <div className="rounded-2xl p-3.5 border border-cyan-400/25 bg-cyan-500/5 space-y-1.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                <PiggyBank className="w-3.5 h-3.5" /> Week {selectedWeek} Natirang Budget
+                {isFinished && (
+                  <span className="text-[9px] font-extrabold uppercase bg-slate-700 text-slate-200 px-1.5 py-0.5 rounded">
+                    Final
+                  </span>
+                )}
+              </div>
+              <div className="text-xl font-black text-white">₱{fmt(selectedLeftover)}</div>
+            </div>
+            <div className="text-right text-[10px] text-slate-400 leading-snug shrink-0">
+              hindi nagastos sa
+              <br />
+              ₱{fmt(selectedTotals.limit)} na target
+            </div>
+          </div>
+          <p className="text-[10px] text-slate-400 leading-snug">
+            Impormasyon lang ito (net ng overspend ng ibang envelope). Walang binabago sa wallets at walang transaction na nagagawa. Nasa wallets mo na ang perang hindi nagastos.
+          </p>
+        </div>
+
         {envelopes.map((env) => {
           const IconComponent = ICON_MAP[env.icon] || Utensils;
           const limit = envLimit(env, selectedWeek);
@@ -503,17 +556,77 @@ export default function BudgetsTab({
                   >
                     <IconComponent className="w-4 h-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-white truncate flex items-center gap-1.5">
-                      {env.name}
-                      {env.isBuffer && (
-                        <span className="text-[9px] font-extrabold uppercase bg-violet-500/20 text-violet-300 px-1.5 py-0.5 rounded">
-                          Buffer
-                        </span>
-                      )}
+                  {editingEnvId === env.id ? (
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          autoFocus
+                          maxLength={MAX_ENVELOPE_NAME}
+                          value={editEnvName}
+                          onChange={(e) => setEditEnvName(e.target.value)}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              saveRename();
+                            } else if (e.key === 'Escape') cancelRename();
+                          }}
+                          aria-label="Envelope name"
+                          className="w-full min-w-0 px-2 py-1 text-sm font-bold bg-slate-950/80 border border-emerald-400/50 text-white rounded-lg focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={saveRename}
+                          title="Save name"
+                          className="p-1.5 rounded-lg bg-emerald-400 text-slate-950 hover:bg-emerald-300 transition shrink-0"
+                        >
+                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelRename}
+                          title="Cancel"
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 transition shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">Spent ₱{fmt(spent)}</div>
                     </div>
-                    <div className="text-[11px] text-slate-400">Spent ₱{fmt(spent)}</div>
-                  </div>
+                  ) : (
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-white flex items-center gap-1.5 min-w-0">
+                        <span className="truncate">{env.name}</span>
+                        {env.isBuffer && (
+                          <span className="text-[9px] font-extrabold uppercase bg-violet-500/20 text-violet-300 px-1.5 py-0.5 rounded shrink-0">
+                            Buffer
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => startRename(env)}
+                          title="Rename envelope"
+                          aria-label={`Rename ${env.name}`}
+                          className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        {!env.isBuffer && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteEnvelope(env)}
+                            title="Delete envelope"
+                            aria-label={`Delete ${env.name}`}
+                            className="p-1 rounded-md text-rose-300/70 hover:text-rose-200 hover:bg-rose-500/15 transition shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400">Spent ₱{fmt(spent)}</div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -586,6 +699,7 @@ export default function BudgetsTab({
             placeholder={`Wk ${selectedWeek} ₱`}
             value={newEnvLimit}
             onChange={(e) => setNewEnvLimit(e.target.value)}
+            {...numericInputProps}
             className="w-24 p-2.5 text-xs rounded-xl bg-slate-900 border border-white/10 text-white placeholder:text-slate-500"
           />
           <button
@@ -598,31 +712,6 @@ export default function BudgetsTab({
         <p className="text-[10px] text-slate-500 px-1 -mt-1">
           Ang bagong envelope ay lilitaw sa Week 1 at Week 2. Ang amount ay ilalaan para sa Week {selectedWeek} mula sa Unallocated Pool.
         </p>
-
-        {/* ===== NATIRANG BUDGET (display lang) ===== */}
-        <div className="rounded-2xl p-3.5 border border-cyan-400/25 bg-cyan-500/5 space-y-1.5">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
-                <PiggyBank className="w-3.5 h-3.5" /> Week {selectedWeek} Natirang Budget
-                {isFinished && (
-                  <span className="text-[9px] font-extrabold uppercase bg-slate-700 text-slate-200 px-1.5 py-0.5 rounded">
-                    Final
-                  </span>
-                )}
-              </div>
-              <div className="text-xl font-black text-white">₱{fmt(selectedLeftover)}</div>
-            </div>
-            <div className="text-right text-[10px] text-slate-400 leading-snug shrink-0">
-              hindi nagastos sa
-              <br />
-              ₱{fmt(selectedTotals.limit)} na target
-            </div>
-          </div>
-          <p className="text-[10px] text-slate-400 leading-snug">
-            Impormasyon lang ito (net ng overspend ng ibang envelope). Walang binabago sa wallets at walang transaction na nagagawa. Nasa wallets mo na ang perang hindi nagastos.
-          </p>
-        </div>
       </div>
 
       {/* ===== MONTHLY BILLS SETUP (auto-spawn kada buwan, walang manual restore) ===== */}
@@ -673,18 +762,22 @@ export default function BudgetsTab({
           />
           <input
             type="number"
+            inputMode="decimal"
             placeholder="Est. ₱"
             value={newBillAmount}
             onChange={(e) => setNewBillAmount(e.target.value)}
+            {...numericInputProps}
             className="p-2 text-xs rounded-xl bg-slate-900 border border-white/10 text-white placeholder:text-slate-500"
           />
           <input
             type="number"
             min="1"
             max="31"
+            inputMode="numeric"
             placeholder="Day"
             value={newBillDue}
             onChange={(e) => setNewBillDue(e.target.value)}
+            {...numericInputProps}
             className="p-2 text-xs rounded-xl bg-slate-900 border border-white/10 text-white placeholder:text-slate-500"
           />
           <button type="submit" className="p-2 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl font-bold">
@@ -721,16 +814,20 @@ export default function BudgetsTab({
           />
           <input
             type="number"
+            inputMode="decimal"
             placeholder="Total ₱"
             value={newDebtTotal}
             onChange={(e) => setNewDebtTotal(e.target.value)}
+            {...numericInputProps}
             className="p-2 text-xs rounded-xl bg-slate-900 border border-white/10 text-white placeholder:text-slate-500"
           />
           <input
             type="number"
+            inputMode="decimal"
             placeholder="Hulog/mo"
             value={newDebtMonthly}
             onChange={(e) => setNewDebtMonthly(e.target.value)}
+            {...numericInputProps}
             className="p-2 text-xs rounded-xl bg-slate-900 border border-white/10 text-white placeholder:text-slate-500"
           />
           <button type="submit" className="p-2 bg-purple-500 hover:bg-purple-400 text-white rounded-xl font-bold">

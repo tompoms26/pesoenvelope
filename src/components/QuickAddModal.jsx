@@ -20,6 +20,7 @@ import {
   insufficientMessage,
   ZERO_AMOUNT_ERROR,
 } from '../logic';
+import { numericInputProps } from './numericInput';
 
 export default function QuickAddModal({
   isOpen,
@@ -381,6 +382,7 @@ export default function QuickAddModal({
                 required
                 placeholder="0.00"
                 value={amount}
+                {...numericInputProps}
                 onChange={(e) => {
                   setAmount(e.target.value);
                   setError('');
@@ -570,6 +572,7 @@ export default function QuickAddModal({
                   inputMode="decimal"
                   placeholder="0"
                   value={fee}
+                  {...numericInputProps}
                   onChange={(e) => {
                     setFee(e.target.value);
                     setError('');

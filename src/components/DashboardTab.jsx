@@ -72,7 +72,7 @@ export default function DashboardTab({
   const activeDebts = debts.filter((d) => d.remainingAmount > 0);
 
   const getWalletName = (id) => wallets.find((w) => w.id === id)?.name || 'Card';
-  const getEnvelopeName = (id) => envelopes.find((e) => e.id === id)?.name || 'Daily';
+  const getEnvelopeName = (id) => envelopes.find((e) => e.id === id)?.name || 'Deleted envelope';
 
   const remPercent = Math.min(
     100,

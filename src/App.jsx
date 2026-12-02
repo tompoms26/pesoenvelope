@@ -29,6 +29,8 @@ import {
   applyCoverOverspend,
   setEnvelopeLimit,
   addEnvelope,
+  renameEnvelope,
+  deleteEnvelope,
   startCycle,
   setPaydayDays,
 } from './logic';
@@ -267,6 +269,29 @@ export default function App() {
     return null;
   };
 
+  // Return: null kapag success, o error message para sa banner ng Envelopes page
+  const handleRenameEnvelope = (envId, name) => {
+    const res = renameEnvelope(dataRef.current, envId, name);
+    if (res.error) return res.error;
+    if (res.state !== dataRef.current) {
+      commit(res.state);
+      showToast('Envelope renamed!');
+    }
+    return null;
+  };
+
+  const handleDeleteEnvelope = (envId) => {
+    const res = deleteEnvelope(dataRef.current, envId, getCycleStatus(dataRef.current.cycle, localDateKey()));
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast(
+      res.refund > 0
+        ? `Envelope deleted. ₱${fmt(res.refund)} bumalik sa Unallocated Pool.`
+        : 'Envelope deleted.'
+    );
+    return null;
+  };
+
   const handleStartCycle = (dateKey) => {
     const today = localDateKey();
     const current = dataRef.current;
@@ -400,6 +425,8 @@ export default function App() {
               onStartCycle={handleStartCycle}
               onSetEnvelopeLimit={handleSetEnvelopeLimit}
               onAddEnvelope={handleAddEnvelope}
+              onRenameEnvelope={handleRenameEnvelope}
+              onDeleteEnvelope={handleDeleteEnvelope}
               onCoverOverspend={handleCoverOverspend}
               onAddBill={(name, estimatedAmount, dueDay) =>
                 commit({

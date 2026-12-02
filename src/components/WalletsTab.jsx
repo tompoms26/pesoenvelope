@@ -7,6 +7,7 @@ import {
   Sparkles,
   Layers,
 } from 'lucide-react';
+import { numericInputProps } from './numericInput';
 
 // Neutral ang card: walang fixed role / purpose label at walang manual Adjust.
 // Ang balance ay galing lang sa initial balance at sa mga aktwal na transactions.
@@ -144,6 +145,8 @@ export default function WalletsTab({
             placeholder="Initial Balance ₱"
             min="0"
             value={newBalance}
+            inputMode="decimal"
+            {...numericInputProps}
             onChange={(e) => setNewBalance(e.target.value)}
             className="flex-1 p-2.5 text-xs rounded-xl bg-slate-900 border border-white/10 text-white placeholder:text-slate-500"
           />

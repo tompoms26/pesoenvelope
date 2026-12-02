@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, CalendarDays, Plus, Check } from 'lucide-react';
 import { MAX_PAYDAYS, ordinal } from '../logic';
+import { numericInputProps } from './numericInput';
 
 // Modal para i-set ang payday day(s) kada buwan (hal. 15 at 30).
 // onSave(days) -> null kapag success, o error message (string).
@@ -103,6 +104,7 @@ export default function PaydayModal({ isOpen, onClose, paydayDays = [], onSave }
               max="31"
               placeholder="Araw (1-31)"
               value={input}
+              {...numericInputProps}
               onChange={(e) => {
                 setInput(e.target.value);
                 setError('');

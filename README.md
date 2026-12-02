@@ -64,3 +64,7 @@
 - **Guards:** hindi tinatanggap ang amount na `<= 0`, at hindi tinutuloy ang bayad / expense / savings deposit / transfer kung kulang ang balance ng napiling card.
 - **Neutral cards:** walang fixed role label at walang manual Adjust; ang balance ay initial balance + transactions lang.
 - `npm test` ay nagra-run ng logic tests.
+
+## Envelopes: rename, delete at Buffer
+- Pencil icon sa tabi ng pangalan para i-rename (walang blangko / duplicate); trash icon para i-delete. Ang hindi pa nagagastos na allocation ng dinelete na envelope ay babalik sa Unallocated Pool (may confirmation). Protektado ang Buffer at laging nasa pinakababa.
+- Walang spinner arrows ang number inputs; napipili ang laman kapag nag-focus para madaling palitan sa mobile.
