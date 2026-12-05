@@ -20,13 +20,37 @@ import {
   setEnvelopeLimit,
   sortBufferLast,
   getCycleStatus,
+  topUpBuffer,
+  returnBufferToPool,
+  settleBuffer,
+  bufferAbsorbed,
+  startCycle,
+  weekTotals,
+  weekLeftover,
+  envRemaining,
+  addWallet,
+  updateWallet,
+  removeWallet,
+  walletRemovalInfo,
+  walletNameError,
 } from '../src/logic.js';
+import { INITIAL_DATA } from '../src/initialData.js';
 import { readFileSync } from 'node:fs';
 
 const MONTH = '2026-12';
+// Maliit na default: isang Cash card lang. Ang tests ay gumagawa ng sarili nilang mga card.
+const TEST_WALLETS = ['w-gotyme', 'w-maya', 'w-gcash', 'w-cash'].map((id) => ({
+  id,
+  name: { 'w-gotyme': 'GoTyme Bank', 'w-maya': 'Maya', 'w-gcash': 'GCash', 'w-cash': 'Cash on Hand' }[id],
+  type: 'bank',
+  last4: '0000',
+  balance: 0,
+  gradient: 'from-slate-700 to-slate-900',
+  badgeColor: '',
+}));
 const fresh = (over = {}) => {
   const s = createFreshState();
-  return { ...s, currentMonthKey: MONTH, ...over };
+  return { ...s, currentMonthKey: MONTH, wallets: TEST_WALLETS.map((w) => ({ ...w })), ...over };
 };
 const withBalance = (state, id, balance) => ({
   ...state,
@@ -139,7 +163,6 @@ test('Hulugan, Expense at Savings add ay may balance guard', () => {
   const s = base();
   assert.ok(saveTransaction(s, { type: 'debt', debtId: 'd1', amount: 1000.01, walletId: 'w-gcash', title: 'x' }).error);
   assert.ok(saveTransaction(s, { type: 'expense', envelopeId: 'env-food', amount: 1500, walletId: 'w-gcash', title: 'x' }).error);
-  assert.ok(saveTransaction(s, { type: 'savings_add', amount: 1500, walletId: 'w-gcash', title: 'x' }).error);
   assert.ok(!saveTransaction(s, { type: 'expense', envelopeId: 'env-food', amount: 999.99, walletId: 'w-gcash', title: 'x' }).error);
 });
 
@@ -201,7 +224,7 @@ function funded() {
   st = saveTransaction(st, { type: 'income', amount: 20000, title: 'Salary', walletId: 'w-gotyme' }).state;
   st = setEnvelopeLimit(st, 'env-food', 1, 1500, idle).state;
   st = setEnvelopeLimit(st, 'env-food', 2, 1000, idle).state;
-  st = setEnvelopeLimit(st, 'env-buffer', 1, 500, idle).state;
+  st = topUpBuffer(st, 500).state;
   return st;
 }
 
@@ -245,7 +268,7 @@ test('Rename: pinapanatili ang spent, limits at Buffer flag', () => {
   const b = renameEnvelope(res.state, 'env-buffer', 'Emergency');
   assert.equal(env(b.state, 'env-buffer').isBuffer, true);
   assert.equal(b.state.envelopes.at(-1).id, 'env-buffer');
-  assert.equal(env(b.state, 'env-buffer').limits[1], 500);
+  assert.equal(env(b.state, 'env-buffer').balance, 500);
 });
 
 test('Rename: blangko, duplicate (case-insensitive) at masyadong mahaba ay tinatanggihan', () => {
@@ -282,7 +305,7 @@ test('Delete: ibinabalik ang nakalaan sa Unallocated Pool at nawawala ang envelo
   assert.equal(res.state.envelopes.at(-1).isBuffer, true);
   assert.equal(res.state.envelopes.length, st.envelopes.length - 1);
   // allocation ng ibang envelope ay hindi nagalaw
-  assert.deepEqual(env(res.state, 'env-buffer').limits, env(st, 'env-buffer').limits);
+  assert.equal(env(res.state, 'env-buffer').balance, env(st, 'env-buffer').balance);
   // pwede ulit ilaan ang ibinalik
   const again = setEnvelopeLimit(res.state, 'env-baon', 1, 2500, idle);
   assert.ok(!again.error);
@@ -339,4 +362,229 @@ test('index.css: walang spinner arrows sa number inputs', () => {
   assert.match(css, /::-webkit-inner-spin-button/);
   assert.match(css, /::-webkit-outer-spin-button/);
   assert.match(css, /appearance:\s*textfield/);
+});
+
+/* ================= Savings: tinanggal na ================= */
+test('Walang totalSavings sa state at hindi na pwedeng mag-log ng savings', () => {
+  assert.ok(!('totalSavings' in createFreshState()));
+  assert.ok(!('totalSavings' in INITIAL_DATA));
+  const old = { ...fresh(), totalSavings: 5000 };
+  assert.ok(!('totalSavings' in migrateState(old)));
+  const s = withBalance(fresh(), 'w-gcash', 5000);
+  for (const type of ['savings_add', 'savings_withdraw']) {
+    const res = saveTransaction(s, { type, amount: 100, walletId: 'w-gcash', title: 'x' });
+    assert.match(res.error, /Wala nang Savings/);
+    assert.equal(res.state, undefined);
+  }
+});
+
+test('Lumang savings entry sa history: hindi ma-edit pero ma-delete (bumabalik ang wallet at pool)', () => {
+  const legacy = { id: 'tx-old', type: 'savings_add', amount: 300, walletId: 'w-gcash', title: 'Old', date: new Date().toISOString(), poolDebit: 300 };
+  let s = withBalance(fresh(), 'w-gcash', 700);
+  s = { ...s, transactions: [legacy], unallocatedPool: 0 };
+  assert.match(saveTransaction(s, { type: 'expense', envelopeId: 'env-food', amount: 1, walletId: 'w-gcash' }, 'tx-old').error, /Lumang Savings/);
+  const del = deleteTransaction(s, 'tx-old');
+  assert.ok(!del.error);
+  assert.equal(bal(del.state, 'w-gcash'), 1000);
+  assert.equal(del.state.unallocatedPool, 300);
+  assert.ok(!('totalSavings' in del.state));
+});
+
+/* ================= Buffer: rollover fund ================= */
+const bufOf = (st) => st.envelopes.find((e) => e.isBuffer);
+
+test('Buffer top-up: galing sa pool, may balance guard at zero guard', () => {
+  let st = withBalance(fresh(), 'w-gotyme', 0);
+  st = saveTransaction(st, { type: 'income', amount: 1000, title: 'Salary', walletId: 'w-gotyme' }).state;
+  assert.equal(st.unallocatedPool, 1000);
+  const up = topUpBuffer(st, 400);
+  assert.equal(up.state.unallocatedPool, 600);
+  assert.equal(bufOf(up.state).balance, 400);
+  // dagdag pa: tumataas ang running balance
+  assert.equal(bufOf(topUpBuffer(up.state, 100).state).balance, 500);
+  // lampas sa pool = error, walang nagbago
+  const over = topUpBuffer(up.state, 601);
+  assert.match(over.error, /Kulang ang Unallocated Pool/);
+  assert.match(over.error, /Available ₱600/);
+  assert.equal(over.state, undefined);
+  assert.ok(!topUpBuffer(up.state, 600).error); // eksaktong pool ay ok
+  for (const bad of [0, -5, '', 'abc']) assert.equal(topUpBuffer(st, bad).error, ZERO_AMOUNT_ERROR);
+});
+
+test('Buffer: walang weekly target at hindi kasama sa weekly totals', () => {
+  const st = funded();
+  assert.match(setEnvelopeLimit(st, 'env-buffer', 1, 100, idle).error, /rollover fund/);
+  const t = weekTotals(st.envelopes, 1);
+  assert.equal(t.limit, 1500); // food lang; wala ang Buffer
+  assert.equal(weekLeftover(st.envelopes, 1), 1500);
+  assert.equal(bufOf(st).balance, 500);
+});
+
+test('Buffer: hindi nagre-reset sa Start Week 1 / bagong cycle at hindi nadadamay sa weekly leftover', () => {
+  let st = funded();
+  st = { ...st, cycle: { id: 'c1', startDate: '2026-12-01' } };
+  const next = startCycle(st, '2026-12-16', '2026-12-16').state;
+  assert.notEqual(next.cycle.id, st.cycle.id);
+  assert.equal(bufOf(next).balance, 500); // rollover
+  assert.equal(env(next, 'env-food').limits[1], 0); // ang ibang envelope ay nagre-reset
+  assert.equal(next.unallocatedPool, st.unallocatedPool);
+  assert.deepEqual(migrateState(next).envelopes, next.envelopes); // ligtas sa reload
+});
+
+test('Overspend ay kusang sinasalo ng Buffer at nababawasan ang balance', () => {
+  let st = funded(); // food wk1 1500, buffer 500
+  st = saveTransaction(st, { type: 'expense', envelopeId: 'env-food', amount: 1800, walletId: 'w-gotyme', title: 'Handaan' }, null, { status: idle }).state;
+  const food = env(st, 'env-food');
+  assert.equal(food.spentByWeek[1], 1800); // totoong gastos ang nakatala
+  assert.equal(food.covered[1], 300);
+  assert.equal(bufOf(st).balance, 200);
+  assert.equal(bufferAbsorbed(st.envelopes), 300);
+  assert.equal(envRemaining(food, 1), 0); // hindi "over"
+  assert.equal(weekTotals(st.envelopes, 1).left, 0);
+});
+
+test('Buffer na kulang: partial na salo, ang sobra ay "over" at kusang sasaluhin kapag nag-top up', () => {
+  let st = funded(); // buffer 500
+  st = saveTransaction(st, { type: 'expense', envelopeId: 'env-food', amount: 2300, walletId: 'w-gotyme', title: 'Malaki' }, null, { status: idle }).state;
+  assert.equal(env(st, 'env-food').covered[1], 500); // 800 overspend, 500 lang ang Buffer
+  assert.equal(bufOf(st).balance, 0);
+  assert.equal(envRemaining(env(st, 'env-food'), 1), -300); // over pa ng 300
+  const up = topUpBuffer(st, 1000);
+  assert.equal(up.absorbedNow, 300);
+  assert.equal(env(up.state, 'env-food').covered[1], 800);
+  assert.equal(bufOf(up.state).balance, 700);
+  assert.equal(envRemaining(env(up.state, 'env-food'), 1), 0);
+});
+
+test('Edit / delete ng overspend na gastos ay ibinabalik ang nasalo sa Buffer', () => {
+  let st = funded();
+  const saved = saveTransaction(st, { type: 'expense', envelopeId: 'env-food', amount: 1800, walletId: 'w-gotyme', title: 'x' }, null, { status: idle });
+  assert.equal(bufOf(saved.state).balance, 200);
+  const tx = saved.state.transactions[0];
+  // i-edit pababa: 1800 -> 1600, 100 na lang ang overspend
+  const edited = saveTransaction(saved.state, { ...tx, amount: 1600 }, tx.id, { status: idle });
+  assert.equal(env(edited.state, 'env-food').covered[1], 100);
+  assert.equal(bufOf(edited.state).balance, 400);
+  // i-delete: bumabalik lahat
+  const del = deleteTransaction(edited.state, tx.id);
+  assert.equal(bufOf(del.state).balance, 500);
+  assert.equal(env(del.state, 'env-food').covered[1], 0);
+  assert.equal(bal(del.state, 'w-gotyme'), 20000);
+  // pagtaas ng target ay naglalabas din ng nasalo
+  const raised = setEnvelopeLimit(saved.state, 'env-food', 1, 1800, idle);
+  assert.equal(bufOf(raised.state).balance, 500);
+});
+
+test('Gastos direkta mula sa Buffer: bumababa ang balance, may guard, at reversible', () => {
+  const st = funded(); // buffer 500
+  const tooMuch = saveTransaction(st, { type: 'expense', envelopeId: 'env-buffer', amount: 501, walletId: 'w-gotyme', title: 'x' }, null, { status: idle });
+  assert.match(tooMuch.error, /Kulang ang Buffer/);
+  assert.equal(tooMuch.state, undefined);
+  const ok = saveTransaction(st, { type: 'expense', envelopeId: 'env-buffer', amount: 200, walletId: 'w-gotyme', title: 'Emergency' }, null, { status: idle });
+  assert.ok(!ok.error);
+  assert.equal(bufOf(ok.state).balance, 300);
+  assert.equal(bal(ok.state, 'w-gotyme'), 20000 - 200);
+  const del = deleteTransaction(ok.state, ok.state.transactions[0].id);
+  assert.equal(bufOf(del.state).balance, 500);
+  // edit: 200 -> 500 kaya (ibinabalik muna ang 200)
+  const edit = saveTransaction(ok.state, { ...ok.state.transactions[0], amount: 500 }, ok.state.transactions[0].id, { status: idle });
+  assert.ok(!edit.error);
+  assert.equal(bufOf(edit.state).balance, 0);
+});
+
+test('Buffer: return to pool, protektado sa delete, laging pinakababa, at hindi nawawala sa migration', () => {
+  const st = funded();
+  const back = returnBufferToPool(st, 200);
+  assert.equal(bufOf(back.state).balance, 300);
+  assert.equal(back.state.unallocatedPool, st.unallocatedPool + 200);
+  assert.match(returnBufferToPool(st, 501).error, /Kulang ang Buffer/);
+  assert.equal(returnBufferToPool(st, 0).error, ZERO_AMOUNT_ERROR);
+  assert.match(deleteEnvelope(st, 'env-buffer', idle).error, /Buffer/);
+  assert.equal(addEnvelope(st, 'Grocery', 1, 0, idle).state.envelopes.at(-1).id, 'env-buffer');
+  const noBuffer = migrateState({ ...st, envelopes: st.envelopes.filter((e) => !e.isBuffer) });
+  assert.equal(noBuffer.envelopes.at(-1).isBuffer, true);
+});
+
+test('Migration: lumang weekly Buffer ay nagiging balance (hindi nawawala ang pera)', () => {
+  const legacy = fresh();
+  legacy.envelopes = legacy.envelopes.map((e) =>
+    e.isBuffer
+      ? { id: e.id, name: e.name, isBuffer: true, limits: { 1: 800, 2: 200 }, spentByWeek: { 1: 300, 2: 0 }, icon: 'ShieldAlert' }
+      : e
+  );
+  const m = migrateState(legacy);
+  const b = bufOf(m);
+  assert.equal(b.balance, 700); // (800-300) + 200
+  assert.deepEqual(b.limits, { 1: 0, 2: 0 });
+  assert.deepEqual(migrateState(m), m); // isang beses lang
+  assert.deepEqual(settleBuffer(m), m);
+});
+
+/* ================= Cards / Wallets ================= */
+test('Default: isang starter card lang', () => {
+  const w = createFreshState().wallets;
+  assert.equal(w.length, 1);
+  assert.equal(w[0].id, 'w-cash');
+});
+
+test('Add card: validation at neutral na card', () => {
+  const st = fresh();
+  assert.match(addWallet(st, { name: '  ' }).error, /pangalan/);
+  assert.match(addWallet(st, { name: ' gcash ' }).error, /May card na may pangalang/);
+  assert.ok(addWallet(st, { name: 'x'.repeat(25) }).error);
+  assert.match(addWallet(st, { name: 'Seabank', balance: -1 }).error, /negatibo/);
+  const res = addWallet(st, { name: '  Sea   Bank ', balance: '1500.5', type: 'ewallet', last4: '12a3456' });
+  assert.ok(!res.error);
+  const w = res.wallet;
+  assert.equal(w.name, 'Sea Bank');
+  assert.equal(w.balance, 1500.5);
+  assert.equal(w.last4, '1234');
+  assert.equal(w.type, 'ewallet');
+  assert.ok(!('role' in w));
+  assert.equal(res.state.wallets.length, st.wallets.length + 1);
+  assert.equal(addWallet(st, { name: 'Pera', type: 'cash' }).wallet.last4, 'CASH');
+  assert.deepEqual(migrateState(res.state).wallets, res.state.wallets);
+});
+
+test('Edit card: pangalan / last4 / uri lang; hindi nagagalaw ang balance; walang duplicate', () => {
+  let st = withBalance(fresh(), 'w-gcash', 750);
+  const res = updateWallet(st, 'w-gcash', { name: 'GCash Main', last4: '9988' });
+  assert.ok(!res.error);
+  const w = res.state.wallets.find((x) => x.id === 'w-gcash');
+  assert.equal(w.name, 'GCash Main');
+  assert.equal(w.last4, '9988');
+  assert.equal(w.balance, 750);
+  assert.match(updateWallet(st, 'w-gcash', { name: 'maya' }).error, /May card na may pangalang/);
+  assert.match(updateWallet(st, 'w-gcash', { name: '' }).error, /pangalan/);
+  assert.ok(!updateWallet(st, 'w-gcash', { name: 'gcash' }).error); // sariling pangalan (iba ang letra) ay ok
+  assert.equal(updateWallet(st, 'w-gcash', { type: 'cash' }).state.wallets[2].last4, 'CASH');
+  assert.ok(updateWallet(st, 'nope', { name: 'X' }).error);
+});
+
+test('Remove card: guard kapag may balance, huling card; warning info kapag may history', () => {
+  let st = withBalance(fresh(), 'w-gcash', 500);
+  const blocked = removeWallet(st, 'w-gcash');
+  assert.match(blocked.error, /May ₱500 pang balance/);
+  assert.equal(blocked.state, undefined);
+  // zero balance, walang history: ok
+  const clean = removeWallet(st, 'w-maya');
+  assert.ok(!clean.error);
+  assert.equal(clean.txCount, 0);
+  assert.ok(!clean.state.wallets.some((w) => w.id === 'w-maya'));
+  // may history: may txCount para sa warning; nananatili ang transactions
+  let h = withBalance(fresh(), 'w-gotyme', 1000);
+  h = saveTransaction(h, { type: 'expense', envelopeId: 'env-food', amount: 1000, walletId: 'w-gotyme', title: 'x' }, null, { status: idle }).state;
+  assert.equal(bal(h, 'w-gotyme'), 0);
+  const info = walletRemovalInfo(h, 'w-gotyme');
+  assert.equal(info.txCount, 1);
+  const gone = removeWallet(h, 'w-gotyme');
+  assert.ok(!gone.error);
+  assert.equal(gone.txCount, 1);
+  assert.equal(gone.state.transactions.length, 1);
+  // pwede pa ring i-delete ang lumang transaction na gumamit ng na-remove na card (walang crash)
+  assert.ok(!deleteTransaction(gone.state, gone.state.transactions[0].id).error);
+  // huling card ay hindi pwedeng i-remove
+  const one = { ...fresh(), wallets: [TEST_WALLETS[0]] };
+  assert.match(removeWallet(one, 'w-gotyme').error, /kahit isang card/);
+  assert.equal(walletNameError(st.wallets, 'New'), null);
 });

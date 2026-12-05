@@ -7,7 +7,6 @@ import {
   Plus,
   Sparkles,
   Receipt,
-  LifeBuoy,
   Landmark,
   Lock,
   CalendarDays,
@@ -31,6 +30,9 @@ import {
   formatDateKey,
   ordinal,
   poolShortfall,
+  envRemaining,
+  envCovered,
+  bufferAbsorbed,
   envelopeRefund,
   MAX_ENVELOPE_NAME,
 } from '../logic';
@@ -101,7 +103,8 @@ export default function BudgetsTab({
   onAddEnvelope,
   onRenameEnvelope,
   onDeleteEnvelope,
-  onCoverOverspend,
+  onTopUpBuffer,
+  onReturnBuffer,
   onAddBill,
   onAddDebt,
 }) {
@@ -113,6 +116,9 @@ export default function BudgetsTab({
   const [startDate, setStartDate] = useState(todayKey);
   const [startError, setStartError] = useState('');
 
+  const bufferRef = useRef(null);
+  const [bufAmount, setBufAmount] = useState('');
+  const [bufError, setBufError] = useState('');
   const [editingEnvId, setEditingEnvId] = useState(null);
   const [editEnvName, setEditEnvName] = useState('');
   const [newEnvName, setNewEnvName] = useState('');
@@ -149,7 +155,11 @@ export default function BudgetsTab({
     2: weekTotals(envelopes, 2),
   };
   const totalAllocated = r2(totals[1].limit + totals[2].limit);
-  const bufferEnvelope = envelopes.find((e) => e.isBuffer);
+  const bufferEnvelope = envelopes.find((e) => e.isBuffer) || null;
+  const regularEnvelopes = envelopes.filter((e) => !e.isBuffer);
+  const bufferBalance = bufferEnvelope ? bufferEnvelope.balance : 0;
+  const bufferAbsorbedNow = bufferAbsorbed(envelopes);
+  const bufferSpentDirect = bufferEnvelope ? r2(envSpent(bufferEnvelope, 1) + envSpent(bufferEnvelope, 2)) : 0;
 
   const handleSetLimit = (envId, week, value) => {
     const err = onSetEnvelopeLimit(envId, week, value);
@@ -211,6 +221,16 @@ export default function BudgetsTab({
     else if (editingEnvId === env.id) cancelRename();
   };
 
+  const runBufferAction = (fn) => {
+    const err = fn(parseFloat(bufAmount));
+    if (err) {
+      setBufError(err);
+      return;
+    }
+    setBufError('');
+    setBufAmount('');
+  };
+
   const openStartPanel = () => {
     setStartDate(todayKey);
     setStartError('');
@@ -253,6 +273,83 @@ export default function BudgetsTab({
   };
 
   const getWalletName = (id) => wallets.find((w) => w.id === id)?.name || 'Wallet';
+
+  // Pangalan ng envelope: may pencil (rename) at trash (delete, maliban sa Buffer). Gamit din ng Buffer card.
+  const renderName = (env, subText) => (
+    <>
+      {editingEnvId === env.id ? (
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              autoFocus
+              maxLength={MAX_ENVELOPE_NAME}
+              value={editEnvName}
+              onChange={(e) => setEditEnvName(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  saveRename();
+                } else if (e.key === 'Escape') cancelRename();
+              }}
+              aria-label="Envelope name"
+              className="w-full min-w-0 px-2 py-1 text-sm font-bold bg-slate-950/80 border border-emerald-400/50 text-white rounded-lg focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={saveRename}
+              title="Save name"
+              className="p-1.5 rounded-lg bg-emerald-400 text-slate-950 hover:bg-emerald-300 transition shrink-0"
+            >
+              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+            <button
+              type="button"
+              onClick={cancelRename}
+              title="Cancel"
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 transition shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">{subText}</div>
+        </div>
+      ) : (
+        <div className="min-w-0">
+          <div className="text-sm font-bold text-white flex items-center gap-1.5 min-w-0">
+            <span className="truncate">{env.name}</span>
+            {env.isBuffer && (
+              <span className="text-[9px] font-extrabold uppercase bg-violet-500/20 text-violet-300 px-1.5 py-0.5 rounded shrink-0">
+                Buffer
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => startRename(env)}
+              title="Rename envelope"
+              aria-label={`Rename ${env.name}`}
+              className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
+            >
+              <Pencil className="w-3 h-3" />
+            </button>
+            {!env.isBuffer && (
+              <button
+                type="button"
+                onClick={() => handleDeleteEnvelope(env)}
+                title="Delete envelope"
+                aria-label={`Delete ${env.name}`}
+                className="p-1 rounded-md text-rose-300/70 hover:text-rose-200 hover:bg-rose-500/15 transition shrink-0"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+          <div className="text-[11px] text-slate-400">{subText}</div>
+        </div>
+      )}
+    </>
+  );
 
   /* ---------- Cycle status presentation ---------- */
   const phase = cycleStatus.phase;
@@ -330,7 +427,7 @@ export default function BudgetsTab({
             role="status"
             className="mt-3 text-[11px] text-amber-100 bg-amber-500/10 border border-amber-400/30 rounded-xl px-3 py-2 leading-snug"
           >
-            May ₱{fmt(unfunded)} na bayad (bills / hulugan / savings) na hindi pa sakop ng pool. Kusa itong ibabawas pagdating ng bagong
+            May ₱{fmt(unfunded)} na bayad (bills / hulugan) na hindi pa sakop ng pool. Kusa itong ibabawas pagdating ng bagong
             Income o kapag binawasan mo ang allocations.
           </div>
         )}
@@ -513,28 +610,38 @@ export default function BudgetsTab({
                 )}
               </div>
               <div className="text-xl font-black text-white">₱{fmt(selectedLeftover)}</div>
+              <div className="text-[10px] text-slate-400">hindi nagastos sa ₱{fmt(selectedTotals.limit)} na target</div>
             </div>
-            <div className="text-right text-[10px] text-slate-400 leading-snug shrink-0">
-              hindi nagastos sa
-              <br />
-              ₱{fmt(selectedTotals.limit)} na target
-            </div>
+            {bufferEnvelope && (
+              <button
+                type="button"
+                onClick={() => bufferRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                title="Pumunta sa Buffer"
+                className="shrink-0 text-right rounded-xl border border-violet-400/40 bg-violet-500/15 hover:bg-violet-500/25 px-2.5 py-1.5 transition active:scale-95"
+              >
+                <div className="flex items-center justify-end gap-1 text-[9px] font-extrabold uppercase tracking-wider text-violet-300">
+                  <ShieldAlert className="w-3 h-3" /> Buffer
+                </div>
+                <div className="text-sm font-black text-violet-100 leading-tight">₱{fmt(bufferBalance)}</div>
+                {bufferAbsorbedNow > 0 && (
+                  <div className="text-[9px] font-bold text-violet-300/90 leading-tight">sinalo ₱{fmt(bufferAbsorbedNow)}</div>
+                )}
+              </button>
+            )}
           </div>
           <p className="text-[10px] text-slate-400 leading-snug">
-            Impormasyon lang ito (net ng overspend ng ibang envelope). Walang binabago sa wallets at walang transaction na nagagawa. Nasa wallets mo na ang perang hindi nagastos.
+            Impormasyon lang ito (kasama ang overspend na sinalo ng Buffer). Walang binabago sa wallets. Nasa wallets mo na ang perang hindi nagastos.
           </p>
         </div>
 
-        {envelopes.map((env) => {
+        {regularEnvelopes.map((env) => {
           const IconComponent = ICON_MAP[env.icon] || Utensils;
           const limit = envLimit(env, selectedWeek);
           const spent = envSpent(env, selectedWeek);
-          const remaining = r2(limit - spent);
+          const covered = envCovered(env, selectedWeek);
+          const remaining = envRemaining(env, selectedWeek); // kasama ang sinalo ng Buffer
           const isOver = remaining < 0;
           const pct = Math.min(100, (spent / (limit || 1)) * 100);
-          const bufferAvailable = bufferEnvelope
-            ? r2(envLimit(bufferEnvelope, selectedWeek) - envSpent(bufferEnvelope, selectedWeek))
-            : 0;
 
           return (
             <div
@@ -556,77 +663,7 @@ export default function BudgetsTab({
                   >
                     <IconComponent className="w-4 h-4" />
                   </div>
-                  {editingEnvId === env.id ? (
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1">
-                        <input
-                          type="text"
-                          autoFocus
-                          maxLength={MAX_ENVELOPE_NAME}
-                          value={editEnvName}
-                          onChange={(e) => setEditEnvName(e.target.value)}
-                          onFocus={(e) => e.currentTarget.select()}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              saveRename();
-                            } else if (e.key === 'Escape') cancelRename();
-                          }}
-                          aria-label="Envelope name"
-                          className="w-full min-w-0 px-2 py-1 text-sm font-bold bg-slate-950/80 border border-emerald-400/50 text-white rounded-lg focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={saveRename}
-                          title="Save name"
-                          className="p-1.5 rounded-lg bg-emerald-400 text-slate-950 hover:bg-emerald-300 transition shrink-0"
-                        >
-                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={cancelRename}
-                          title="Cancel"
-                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 transition shrink-0"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">Spent ₱{fmt(spent)}</div>
-                    </div>
-                  ) : (
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-white flex items-center gap-1.5 min-w-0">
-                        <span className="truncate">{env.name}</span>
-                        {env.isBuffer && (
-                          <span className="text-[9px] font-extrabold uppercase bg-violet-500/20 text-violet-300 px-1.5 py-0.5 rounded shrink-0">
-                            Buffer
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => startRename(env)}
-                          title="Rename envelope"
-                          aria-label={`Rename ${env.name}`}
-                          className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
-                        >
-                          <Pencil className="w-3 h-3" />
-                        </button>
-                        {!env.isBuffer && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteEnvelope(env)}
-                            title="Delete envelope"
-                            aria-label={`Delete ${env.name}`}
-                            className="p-1 rounded-md text-rose-300/70 hover:text-rose-200 hover:bg-rose-500/15 transition shrink-0"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-400">Spent ₱{fmt(spent)}</div>
-                    </div>
-                  )}
+                  {renderName(env, `Spent ₱${fmt(spent)}`)}
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -662,26 +699,125 @@ export default function BudgetsTab({
                       ? 'bg-rose-500'
                       : pct > 80
                       ? 'bg-amber-400'
-                      : env.isBuffer
-                      ? 'bg-violet-400'
                       : 'bg-emerald-400'
                   }`}
                   style={{ width: `${pct}%` }}
                 />
               </div>
 
-              {isOver && !env.isBuffer && bufferAvailable + 0.005 >= Math.abs(remaining) && (
-                <button
-                  onClick={() => onCoverOverspend(env.id, selectedWeek)}
-                  className="mt-2.5 w-full py-1.5 px-3 bg-violet-500 hover:bg-violet-400 text-white text-xs font-extrabold rounded-xl flex items-center justify-center gap-1.5 transition"
-                >
-                  <LifeBuoy className="w-3.5 h-3.5" />
-                  Cover ₱{fmt(Math.abs(remaining))} from Week {selectedWeek} Buffer
-                </button>
+              {covered > 0 && (
+                <div className="mt-2.5 flex items-center gap-1.5 text-[11px] font-bold text-violet-200 bg-violet-500/15 border border-violet-400/30 rounded-lg px-2.5 py-1.5">
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-violet-300" />
+                  Sinalo ng Buffer: ₱{fmt(covered)}
+                </div>
+              )}
+              {isOver && bufferEnvelope && (
+                <div className="mt-2.5 text-[11px] text-rose-200 leading-snug">
+                  Kulang ang Buffer para saluhin ang natitirang ₱{fmt(Math.abs(remaining))}. Mag-top up sa Buffer sa ibaba
+                  at kusa itong sasaluhin.
+                </div>
               )}
             </div>
           );
         })}
+
+        {/* ===== BUFFER: iisang rollover fund, laging pinakababa ng listahan ===== */}
+        {bufferEnvelope && (
+          <div
+            ref={bufferRef}
+            className="rounded-2xl p-4 border-2 border-dashed border-violet-400/45 bg-gradient-to-br from-violet-600/25 via-slate-900 to-slate-950 shadow-xl space-y-3"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <div className="p-2 rounded-xl bg-violet-500/25 text-violet-200 shrink-0">
+                  <ShieldAlert className="w-4 h-4" />
+                </div>
+                {renderName(bufferEnvelope, 'Rollover fund')}
+              </div>
+              <span className="shrink-0 text-[9px] font-extrabold uppercase tracking-wider bg-violet-500/25 text-violet-200 border border-violet-400/40 px-2 py-1 rounded-full">
+                Buffer • Rollover
+              </span>
+            </div>
+
+            <div className="flex items-end justify-between gap-3">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-violet-300/80">Running balance</div>
+                <div className="text-3xl font-black text-white leading-none mt-1">₱{fmt(bufferBalance)}</div>
+              </div>
+              <div className="text-right text-[10px] text-slate-400 leading-snug">
+                <div>
+                  Sinalo ngayong cycle: <span className="font-extrabold text-violet-200">₱{fmt(bufferAbsorbedNow)}</span>
+                </div>
+                <div>
+                  Direktang nagastos: <span className="font-extrabold text-violet-200">₱{fmt(bufferSpentDirect)}</span>
+                </div>
+              </div>
+            </div>
+
+            <p className="text-[10px] text-slate-400 leading-snug">
+              Iisang fund ito na hindi nagre-reset kada linggo o cycle. Kusa nitong sinasalo ang overspend ng ibang
+              envelopes, at bumababa ang balance kapag may nasalo o nagastos mula rito.
+            </p>
+
+            <div className="space-y-2">
+              <div className="flex gap-2">
+                <div className="flex-1 flex items-center border border-violet-400/30 rounded-xl px-3 bg-slate-950/70">
+                  <span className="text-xs text-slate-400 mr-1">₱</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    inputMode="decimal"
+                    placeholder="Top-up amount"
+                    aria-label="Buffer top-up amount"
+                    value={bufAmount}
+                    onChange={(e) => {
+                      setBufAmount(e.target.value);
+                      setBufError('');
+                    }}
+                    {...numericInputProps}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        runBufferAction(onTopUpBuffer);
+                      }
+                    }}
+                    className="w-full py-2.5 bg-transparent text-sm font-extrabold text-white placeholder:text-slate-500 placeholder:font-semibold focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => runBufferAction(onTopUpBuffer)}
+                  className="px-4 bg-violet-500 hover:bg-violet-400 text-white text-xs font-extrabold rounded-xl flex items-center gap-1 transition active:scale-95"
+                >
+                  <Plus className="w-4 h-4 stroke-[2.5]" /> Top up
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                <span>
+                  Kukunin sa Unallocated Pool: <span className="font-bold text-slate-200">₱{fmt(unallocatedPool)}</span>{' '}
+                  available
+                </span>
+                <button
+                  type="button"
+                  onClick={() => runBufferAction(onReturnBuffer)}
+                  className="shrink-0 font-bold text-violet-300 hover:text-violet-200 underline underline-offset-4"
+                >
+                  Ibalik sa Pool
+                </button>
+              </div>
+              {bufError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 text-xs font-bold text-rose-100 bg-rose-500/15 border border-rose-400/40 rounded-xl px-3 py-2.5 leading-snug"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-px text-rose-300" />
+                  <span>{bufError}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         <form onSubmit={handleCreateEnvelope} className="flex gap-2 pt-1">
           <input

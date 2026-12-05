@@ -52,8 +52,8 @@ export default function DashboardTab({
 
   // Ipinapakita ang aktibong week ng cycle (Week 2 pa rin kapag Cycle Ended, hanggang may bagong Start)
   const displayWeek = getDisplayWeek(cycleStatus);
-  const { limit: totalDailyLimit, spent: totalDailySpent } = weekTotals(envelopes, displayWeek);
-  const totalRemainingBudget = totalDailyLimit - totalDailySpent;
+  // Ang Buffer ay hindi kasama dito (rollover fund). Kasama ang overspend na sinalo na ng Buffer.
+  const { limit: totalDailyLimit, left: totalRemainingBudget } = weekTotals(envelopes, displayWeek);
 
   const totalCashInWallets = wallets.reduce((sum, w) => sum + w.balance, 0);
 
@@ -333,15 +333,17 @@ export default function DashboardTab({
             {visibleTransactions.map((tx) => {
               const isIncome = tx.type === 'income';
               const isTransfer = tx.type === 'transfer';
+              // Lumang entry (wala nang Savings / Leftover feature): hindi na ma-edit, pero pwedeng i-delete
               const isSavings = tx.type === 'savings_add' || tx.type === 'savings_withdraw';
               const isLeftover = tx.type === 'leftover';
+              const isLegacy = isSavings || isLeftover;
 
               return (
                 <div
                   key={tx.id}
-                  onClick={() => !isLeftover && onEditTransaction && onEditTransaction(tx)}
+                  onClick={() => !isLegacy && onEditTransaction && onEditTransaction(tx)}
                   className={`p-3.5 flex items-center justify-between gap-2.5 hover:bg-white/[0.03] active:bg-white/[0.06] transition ${
-                    isLeftover ? '' : 'cursor-pointer'
+                    isLegacy ? '' : 'cursor-pointer'
                   }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
@@ -378,10 +380,8 @@ export default function DashboardTab({
                           ? `${getWalletName(tx.fromWalletId)} → ${getWalletName(tx.toWalletId)}${
                               tx.fee ? ` (+₱${tx.fee} fee)` : ''
                             }`
-                          : tx.type === 'savings_add'
-                          ? `From ${getWalletName(tx.walletId)} → Total Savings`
-                          : tx.type === 'savings_withdraw'
-                          ? `From Savings → ${getWalletName(tx.walletId)}`
+                          : isSavings
+                          ? `Lumang Savings entry • ${getWalletName(tx.walletId)} • i-delete para maibalik ang balance`
                           : isIncome
                           ? `To ${getWalletName(tx.walletId)}`
                           : tx.type === 'bill'
@@ -413,7 +413,7 @@ export default function DashboardTab({
                       className="flex items-center gap-1 pl-1"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {!isLeftover && (
+                      {!isLegacy && (
                         <button
                           type="button"
                           onClick={() => onEditTransaction && onEditTransaction(tx)}

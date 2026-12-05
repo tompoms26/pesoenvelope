@@ -26,7 +26,11 @@ import {
   cycleLabel,
   saveTransaction,
   deleteTransaction,
-  applyCoverOverspend,
+  topUpBuffer,
+  returnBufferToPool,
+  addWallet,
+  updateWallet,
+  removeWallet,
   setEnvelopeLimit,
   addEnvelope,
   renameEnvelope,
@@ -44,7 +48,7 @@ import QuickAddModal from './components/QuickAddModal';
 const OWNER_KEY = 'peso_envelope_owner';
 
 const poolNotice = ({ before, after }) =>
-  `Na-update ang Unallocated Pool: ₱${fmt(before)} → ₱${fmt(after)} (isinama ang income ngayong buwan at ang mga bayad na bills / hulugan / savings).`;
+  `Na-update ang Unallocated Pool: ₱${fmt(before)} → ₱${fmt(after)} (isinama ang income ngayong buwan at ang mga bayad na bills / hulugan).`;
 
 // Mensahe na ipapakita pagka-load kung may na-adjust ang migration (isang beses kada session)
 let startupNotice = '';
@@ -244,14 +248,50 @@ export default function App() {
     return null;
   };
 
-  const handleCoverOverspend = (envId, week) => {
-    const res = applyCoverOverspend(dataRef.current, envId, week);
-    if (res.error) {
-      showToast(res.error);
-      return;
-    }
+  // Buffer (rollover fund). Return: null kapag success, o error message para sa Buffer card.
+  const handleTopUpBuffer = (amount) => {
+    const res = topUpBuffer(dataRef.current, amount);
+    if (res.error) return res.error;
     commit(res.state);
-    showToast(`Covered ₱${fmt(res.deficit)} from Week ${week} Buffer!`);
+    showToast(
+      res.absorbedNow > 0
+        ? `Buffer topped up! ₱${fmt(res.absorbedNow)} agad na sinalo sa overspend.`
+        : 'Buffer topped up mula sa Unallocated Pool!'
+    );
+    return null;
+  };
+
+  const handleReturnBuffer = (amount) => {
+    const res = returnBufferToPool(dataRef.current, amount);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast('Naibalik sa Unallocated Pool.');
+    return null;
+  };
+
+  // Cards / Wallets. Return: null kapag success, o error message.
+  const handleAddWallet = (fields) => {
+    const res = addWallet(dataRef.current, fields);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast('Card added!');
+    return null;
+  };
+
+  const handleUpdateWallet = (walletId, fields) => {
+    const res = updateWallet(dataRef.current, walletId, fields);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast('Card updated!');
+    return null;
+  };
+
+  const handleRemoveWallet = (walletId) => {
+    const res = removeWallet(dataRef.current, walletId);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast('Card removed.');
+    return null;
   };
 
   // Return: null kapag success, o error message para sa banner ng Envelopes page
@@ -427,7 +467,8 @@ export default function App() {
               onAddEnvelope={handleAddEnvelope}
               onRenameEnvelope={handleRenameEnvelope}
               onDeleteEnvelope={handleDeleteEnvelope}
-              onCoverOverspend={handleCoverOverspend}
+              onTopUpBuffer={handleTopUpBuffer}
+              onReturnBuffer={handleReturnBuffer}
               onAddBill={(name, estimatedAmount, dueDay) =>
                 commit({
                   ...dataRef.current,
@@ -465,26 +506,10 @@ export default function App() {
           {activeTab === 'wallets' && (
             <WalletsTab
               wallets={data.wallets}
-              totalSavings={data.totalSavings}
-              onAddWallet={(name, balance) =>
-                commit({
-                  ...dataRef.current,
-                  wallets: [
-                    ...dataRef.current.wallets,
-                    {
-                      id: 'w-' + Date.now(),
-                      name,
-                      type: 'ewallet',
-                      last4: String(Math.floor(1000 + Math.random() * 9000)),
-                      balance,
-                      isExtra: true,
-                      gradient: 'from-sky-500 via-indigo-700 to-slate-950',
-                      badgeColor: 'bg-sky-400/20 text-sky-200 border-sky-300/30',
-                    },
-                  ],
-                })
-              }
-              onOpenSavingsModal={() => openModalWith({ tab: 'savings' })}
+              transactions={data.transactions}
+              onAddWallet={handleAddWallet}
+              onUpdateWallet={handleUpdateWallet}
+              onRemoveWallet={handleRemoveWallet}
             />
           )}
 
@@ -560,7 +585,6 @@ export default function App() {
           wallets={data.wallets}
           bills={data.bills}
           debts={data.debts}
-          totalSavings={data.totalSavings}
           unallocatedPool={data.unallocatedPool}
           expenseWeek={expenseWeek}
           initialTab={modalInitialTab}

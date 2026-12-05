@@ -6,14 +6,12 @@ import {
   PlusCircle,
   ArrowLeftRight,
   Landmark,
-  PiggyBank,
   Trash2,
   Check,
 } from 'lucide-react';
 import {
   fmt,
-  envLimit,
-  envSpent,
+  envRemaining,
   previewPoolDebit,
   walletShortage,
   walletsWithoutTx,
@@ -29,7 +27,6 @@ export default function QuickAddModal({
   wallets,
   bills = [],
   debts = [],
-  totalSavings,
   unallocatedPool = 0,
   expenseWeek = 1,
   onSaveTransaction,
@@ -40,13 +37,12 @@ export default function QuickAddModal({
   initialTab = 'expense',
 }) {
   const [tab, setTab] = useState(initialTab);
-  const [savingsMode, setSavingsMode] = useState('add');
   const [amount, setAmount] = useState('');
   const [title, setTitle] = useState('');
   const [envelopeId, setEnvelopeId] = useState(envelopes[0]?.id || '');
   const [walletId, setWalletId] = useState(wallets[0]?.id || '');
   const [fromWalletId, setFromWalletId] = useState(wallets[0]?.id || '');
-  const [toWalletId, setToWalletId] = useState(wallets[2]?.id || wallets[1]?.id || '');
+  const [toWalletId, setToWalletId] = useState(wallets[1]?.id || '');
   const [fee, setFee] = useState('');
   const [error, setError] = useState('');
   const wasOpen = useRef(false);
@@ -67,12 +63,7 @@ export default function QuickAddModal({
     setError('');
 
     if (editingTx) {
-      if (editingTx.type === 'savings_add' || editingTx.type === 'savings_withdraw') {
-        setTab('savings');
-        setSavingsMode(editingTx.type === 'savings_add' ? 'add' : 'withdraw');
-      } else {
-        setTab(editingTx.type);
-      }
+      setTab(editingTx.type);
       setAmount(String(editingTx.amount));
       setTitle(editingTx.title || '');
       if (editingTx.envelopeId) setEnvelopeId(editingTx.envelopeId);
@@ -93,7 +84,6 @@ export default function QuickAddModal({
       setWalletId(pickWalletId(suggested));
     } else {
       setTab(initialTab || 'expense');
-      setSavingsMode('add');
       setAmount('');
       setTitle('');
       setFee('');
@@ -105,9 +95,7 @@ export default function QuickAddModal({
 
   // Derived tab: hindi na pwedeng ma-stuck sa 'bill' / 'debt' kapag walang kaukulang prefill
   const view = editingTx
-    ? editingTx.type === 'savings_add' || editingTx.type === 'savings_withdraw'
-      ? 'savings'
-      : editingTx.type
+    ? editingTx.type
     : prefillBill
     ? 'bill'
     : prefillDebt
@@ -120,8 +108,8 @@ export default function QuickAddModal({
 
   const budgetWeek = editingTx ? (editingTx.week === 2 ? 2 : 1) : expenseWeek;
 
-  // Bills, Hulugan at Savings Deposit ay ibinabawas sa Unallocated Pool
-  const poolType = view === 'savings' ? (savingsMode === 'add' ? 'savings_add' : 'savings_withdraw') : view;
+  // Bills at Hulugan ay ibinabawas sa Unallocated Pool
+  const poolType = view;
   const typedAmount = parseFloat(amount) > 0 ? parseFloat(amount) : 0;
   const poolPreview = previewPoolDebit(poolType, typedAmount, unallocatedPool, editingTx);
 
@@ -199,15 +187,6 @@ export default function QuickAddModal({
         fromWalletId,
         toWalletId,
       };
-    } else if (view === 'savings') {
-      payload = {
-        type: savingsMode === 'add' ? 'savings_add' : 'savings_withdraw',
-        amount: numericAmount,
-        title:
-          title.trim() ||
-          (savingsMode === 'add' ? 'Added to Total Savings' : 'Withdrawn from Savings'),
-        walletId,
-      };
     }
 
     if (!payload) return;
@@ -262,7 +241,7 @@ export default function QuickAddModal({
         </div>
 
         {!isLockedMode && (
-          <div className="grid grid-cols-4 gap-1 p-1.5 mx-5 mt-4 bg-slate-900/90 border border-white/5 rounded-2xl">
+          <div className="grid grid-cols-3 gap-1 p-1.5 mx-5 mt-4 bg-slate-900/90 border border-white/5 rounded-2xl">
             <button
               type="button"
               onClick={() => {
@@ -307,62 +286,10 @@ export default function QuickAddModal({
             >
               Transfer
             </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setTab('savings');
-                setError('');
-              }}
-              className={`py-2 text-[11px] font-bold rounded-xl transition ${
-                view === 'savings'
-                  ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-400/25'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Savings
-            </button>
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          {view === 'savings' && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>Current Total Savings:</span>
-                <span className="font-extrabold text-amber-300">
-                  ₱{totalSavings.toLocaleString()}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 bg-slate-900 p-1 rounded-xl border border-white/10">
-                <button
-                  type="button"
-                  onClick={() => setSavingsMode('add')}
-                  className={`py-2 text-xs font-extrabold rounded-lg transition ${
-                    savingsMode === 'add'
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  + Dagdag Savings
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setSavingsMode('withdraw')}
-                  className={`py-2 text-xs font-extrabold rounded-lg transition ${
-                    savingsMode === 'withdraw'
-                      ? 'bg-amber-400 text-slate-950'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  − Bawas / Withdraw
-                </button>
-              </div>
-            </div>
-          )}
-
           <div className="bg-slate-900/90 border border-white/10 rounded-2xl p-4 text-center">
             <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1">
               {view === 'bill'
@@ -400,7 +327,8 @@ export default function QuickAddModal({
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   {envelopes.map((env) => {
-                    const rem = envLimit(env, budgetWeek) - envSpent(env, budgetWeek);
+                    // Buffer: running balance (rollover fund). Ibang envelope: natitira (kasama ang sinalo ng Buffer)
+                    const rem = env.isBuffer ? env.balance : envRemaining(env, budgetWeek);
                     const selected = envelopeId === env.id;
                     return (
                       <button
@@ -416,10 +344,10 @@ export default function QuickAddModal({
                         <div className="text-xs font-bold text-white truncate">{env.name}</div>
                         <div
                           className={`text-[11px] font-semibold ${
-                            rem < 0 ? 'text-rose-400' : 'text-slate-400'
+                            rem < 0 ? 'text-rose-400' : env.isBuffer ? 'text-violet-300' : 'text-slate-400'
                           }`}
                         >
-                          ₱{fmt(rem)} left
+                          ₱{fmt(rem)} {env.isBuffer ? 'Buffer fund' : 'left'}
                         </div>
                       </button>
                     );
@@ -521,6 +449,15 @@ export default function QuickAddModal({
             </div>
           )}
 
+          {view === 'transfer' && wallets.length < 2 && (
+            <div
+              role="alert"
+              className="text-xs font-bold text-amber-100 bg-amber-500/15 border border-amber-400/40 rounded-xl px-3 py-2.5 leading-snug"
+            >
+              Kailangan ng hindi bababa sa dalawang card para sa Transfer. Magdagdag muna ng card sa Wallets tab.
+            </div>
+          )}
+
           {view === 'transfer' && (
             <div className="space-y-3">
               <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
@@ -583,36 +520,11 @@ export default function QuickAddModal({
             </div>
           )}
 
-          {view === 'savings' && (
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1.5">
-                {savingsMode === 'add' ? 'Source Card (Bawas dito)' : 'Destination Card (Pasok dito)'}
-              </label>
-              <select
-                value={walletId}
-                onChange={(e) => setWalletId(e.target.value)}
-                className="w-full p-3 rounded-xl border border-white/10 bg-slate-900 text-sm font-bold text-white focus:outline-none focus:border-amber-400"
-              >
-                {wallets.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name} (₱{w.balance.toLocaleString()})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
           <div>
             <label className="block text-xs font-bold text-slate-300 mb-1">Note (Optional)</label>
             <input
               type="text"
-              placeholder={
-                view === 'savings'
-                  ? 'e.g., Maya Savings, MP2, Emergency Fund'
-                  : view === 'expense'
-                  ? 'e.g., Jollibee, Grab, Tithes'
-                  : 'Optional note...'
-              }
+              placeholder={view === 'expense' ? 'e.g., Jollibee, Grab, Tithes' : 'Optional note...'}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               className="w-full p-3 rounded-xl border border-white/10 bg-slate-900 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-white/30"
@@ -665,8 +577,6 @@ export default function QuickAddModal({
                   ? 'bg-gradient-to-r from-emerald-400 to-teal-400 text-slate-950'
                   : view === 'transfer'
                   ? 'bg-gradient-to-r from-cyan-400 to-blue-500 text-slate-950'
-                  : view === 'savings'
-                  ? 'bg-gradient-to-r from-amber-300 to-yellow-500 text-slate-950'
                   : 'bg-gradient-to-r from-rose-500 to-pink-500 text-white'
               }`}
             >
@@ -685,11 +595,6 @@ export default function QuickAddModal({
               ) : view === 'transfer' ? (
                 <>
                   <ArrowLeftRight className="w-4 h-4" /> Complete Transfer
-                </>
-              ) : view === 'savings' ? (
-                <>
-                  <PiggyBank className="w-4 h-4" />
-                  {savingsMode === 'add' ? 'Add to Savings' : 'Withdraw from Savings'}
                 </>
               ) : (
                 <>

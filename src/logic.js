@@ -3,8 +3,8 @@
 // at schema migration. Walang React at walang side effects dito, kaya madaling i-test.
 // Ang leftover ay DISPLAY-ONLY (weekLeftover): walang transaction at walang binabago sa wallets.
 //
-// Unallocated Pool = Income (poolCredit) - (Paid Bills + Paid Debts + Savings Deposits + Week 1 & 2 Targets)
-// Ang bawat bill/debt/savings_add transaction ay may `poolDebit` = eksaktong halagang ibinawas sa pool
+// Unallocated Pool = Income (poolCredit) - (Paid Bills + Paid Debts + Week 1 & 2 Targets + Buffer top-ups)
+// Ang bawat bill/debt transaction ay may `poolDebit` = eksaktong halagang ibinawas sa pool
 // (hindi lalampas sa laman ng pool, kaya hindi nagiging negative). Ito rin ang ibinabalik ng edit/delete.
 import { INITIAL_DATA } from './initialData';
 
@@ -195,10 +195,18 @@ export function cycleLabel(status) {
 export const envLimit = (env, week) => num(env?.limits?.[week]);
 export const envSpent = (env, week) => num(env?.spentByWeek?.[week]);
 
+/** Ang Buffer ay rollover fund (hindi weekly envelope), kaya hindi ito kasama sa weekly totals. */
+export const isBufferEnv = (e) => Boolean(e?.isBuffer);
+export const envCovered = (env, week) => num(env?.covered?.[week]);
+/** Natitira sa envelope para sa isang week: limit - spent + ang sinalo na ng Buffer. Negatibo = over. */
+export const envRemaining = (env, week) => r2(envLimit(env, week) - envSpent(env, week) + envCovered(env, week));
+
 export function weekTotals(envelopes, week) {
-  const limit = r2(envelopes.reduce((s, e) => s + envLimit(e, week), 0));
-  const spent = r2(envelopes.reduce((s, e) => s + envSpent(e, week), 0));
-  return { limit, spent, left: r2(limit - spent) };
+  const list = envelopes.filter((e) => !isBufferEnv(e));
+  const limit = r2(list.reduce((s, e) => s + envLimit(e, week), 0));
+  const spent = r2(list.reduce((s, e) => s + envSpent(e, week), 0));
+  const covered = r2(list.reduce((s, e) => s + envCovered(e, week), 0));
+  return { limit, spent, covered, left: r2(limit - spent + covered) };
 }
 
 /** DISPLAY-ONLY: net na natirang hindi nagastos ng isang week (net ng overspend ng ibang envelope). */
@@ -396,12 +404,45 @@ function migrateEnvelope(e) {
   const hasWeekly = e && typeof e.limits === 'object' && e.limits !== null;
   const limits = hasWeekly ? e.limits : { 1: limit, 2: 0 }; // legacy weekly limit -> Week 1
   const spentSrc = e && typeof e.spentByWeek === 'object' && e.spentByWeek !== null ? e.spentByWeek : { 1: spent, 2: 0 };
+  const cleanSpent = { 1: Math.max(0, num(spentSrc[1])), 2: Math.max(0, num(spentSrc[2])) };
+
+  if (rest.isBuffer) {
+    // Buffer = rollover fund na may running `balance`. Ang lumang weekly Buffer ay ginawang balance:
+    // ang hindi nagamit na allocation (limit - spent) ng Week 1 at 2. Isang beses lang (kapag wala pang `balance`).
+    const legacy = Math.max(0, r2(num(limits[1]) - cleanSpent[1] + (num(limits[2]) - cleanSpent[2])));
+    const hasBalance = typeof rest.balance === 'number' && Number.isFinite(rest.balance);
+    const { covered, absorbed, ...bufRest } = rest;
+    return {
+      ...bufRest,
+      balance: hasBalance ? Math.max(0, r2(rest.balance)) : legacy,
+      limits: { 1: 0, 2: 0 }, // walang weekly target ang Buffer
+      spentByWeek: cleanSpent, // direct na gastos mula sa Buffer ngayong cycle (para sa Reports)
+    };
+  }
+
+  const cv = rest.covered && typeof rest.covered === 'object' ? rest.covered : {};
   return {
     ...rest,
     limits: { 1: Math.max(0, num(limits[1])), 2: Math.max(0, num(limits[2])) },
-    spentByWeek: { 1: Math.max(0, num(spentSrc[1])), 2: Math.max(0, num(spentSrc[2])) },
+    spentByWeek: cleanSpent,
+    covered: { 1: Math.max(0, num(cv[1])), 2: Math.max(0, num(cv[2])) }, // sinalo ng Buffer
   };
 }
+
+const DEFAULT_BUFFER = {
+  id: 'env-buffer',
+  name: 'Buffer / Oops',
+  limits: { 1: 0, 2: 0 },
+  spentByWeek: { 1: 0, 2: 0 },
+  isBuffer: true,
+  balance: 0,
+  icon: 'ShieldAlert',
+  accent: 'violet',
+};
+
+/** Laging may Buffer (hindi ito nade-delete). Idempotent. */
+const ensureBuffer = (envelopes) =>
+  envelopes.some((e) => e.isBuffer) ? envelopes : [...envelopes, { ...DEFAULT_BUFFER }];
 
 /** Ang Buffer envelope ay laging nasa pinakababa. Stable: hindi nagbabago ang ayos ng iba. */
 export const sortBufferLast = (envelopes) => [
@@ -423,12 +464,12 @@ export function migrateState(raw, opts = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   // Ang bersyon ng SOURCE data (hindi ng defaults): para ma-detect ang lumang / stale na state
   const fromVersion = Number(src.schemaVersion) || 0;
-  const merged = { ...INITIAL_DATA, ...src };
+  // Tinanggal na ang Total Savings: hindi na ito bahagi ng state (ang mga lumang savings entry sa history ay nananatili).
+  const { totalSavings: _removedSavings, ...merged } = { ...INITIAL_DATA, ...src };
   const base = {
     ...merged,
     schemaVersion: SCHEMA_VERSION,
     leftoverPool: Math.max(0, r2(num(merged.leftoverPool))),
-    totalSavings: Math.max(0, r2(num(merged.totalSavings))),
     unallocatedPool: Math.max(0, r2(num(merged.unallocatedPool))),
     // Neutral ang bawat card: tinatanggal ang dating fixed role / purpose label (Salary Hub, Savings Vault, atbp.)
     wallets: (Array.isArray(merged.wallets) ? merged.wallets : []).map(({ role, ...w }) => ({
@@ -436,7 +477,7 @@ export function migrateState(raw, opts = {}) {
       balance: num(w.balance),
     })),
     paydayDays: sanitizePaydayDays(merged.paydayDays),
-    envelopes: sortBufferLast((Array.isArray(merged.envelopes) ? merged.envelopes : []).map(migrateEnvelope)),
+    envelopes: sortBufferLast(ensureBuffer((Array.isArray(merged.envelopes) ? merged.envelopes : []).map(migrateEnvelope))),
     bills: (Array.isArray(merged.bills) ? merged.bills : []).map((b) => ({
       ...b,
       estimatedAmount: num(b.estimatedAmount),
@@ -455,7 +496,7 @@ export function migrateState(raw, opts = {}) {
   let next = base;
   if (upgrading) next = creditLegacyIncome(next, monthKey);
   next = migratePoolDebits(next, { reevaluateNull: upgrading });
-  return rebalancePool(next);
+  return rebalancePool(settleBuffer(next));
 }
 
 export const createFreshState = () =>
@@ -493,7 +534,6 @@ export function applyTransactionEffect(state, tx, direction = 1) {
   let envelopes = state.envelopes;
   let bills = state.bills;
   let debts = state.debts;
-  let totalSavings = state.totalSavings || 0;
   let unallocatedPool = state.unallocatedPool || 0;
   let leftoverPool = state.leftoverPool || 0;
 
@@ -506,20 +546,23 @@ export function applyTransactionEffect(state, tx, direction = 1) {
   switch (tx.type) {
     case 'expense': {
       bump(tx.walletId, -direction * amt);
-      if (sameCycle && tx.envelopeId) {
+      envelopes = envelopes.map((e) => {
+        if (e.id !== tx.envelopeId) return e;
         const w = tx.week === 2 ? 2 : 1;
-        envelopes = envelopes.map((e) =>
-          e.id === tx.envelopeId
-            ? {
-                ...e,
-                spentByWeek: {
-                  ...e.spentByWeek,
-                  [w]: Math.max(0, r2(envSpent(e, w) + direction * amt)),
-                },
-              }
-            : e
-        );
-      }
+        if (e.isBuffer) {
+          // Ang gastos mula sa Buffer ay bumabawas sa running balance nito (kahit anong cycle)
+          return {
+            ...e,
+            balance: Math.max(0, r2(num(e.balance) - direction * amt)),
+            spentByWeek: sameCycle
+              ? { ...e.spentByWeek, [w]: Math.max(0, r2(envSpent(e, w) + direction * amt)) }
+              : e.spentByWeek,
+          };
+        }
+        // Ang envelope effects ay para lang sa transaction ng KASALUKUYANG cycle.
+        if (!sameCycle) return e;
+        return { ...e, spentByWeek: { ...e.spentByWeek, [w]: Math.max(0, r2(envSpent(e, w) + direction * amt)) } };
+      });
       break;
     }
     case 'income': {
@@ -533,15 +576,15 @@ export function applyTransactionEffect(state, tx, direction = 1) {
       bump(tx.toWalletId, direction * amt);
       break;
     }
+    // Legacy: wala nang Savings feature. Nandito lang ito para maibalik ng Delete ang wallet balance
+    // at pool ng mga lumang savings entry sa history.
     case 'savings_add': {
       bump(tx.walletId, -direction * amt);
-      totalSavings = Math.max(0, r2(totalSavings + direction * amt));
       unallocatedPool = r2(unallocatedPool - direction * num(tx.poolDebit));
       break;
     }
     case 'savings_withdraw': {
       bump(tx.walletId, direction * amt);
-      totalSavings = Math.max(0, r2(totalSavings - direction * amt));
       break;
     }
     case 'bill': {
@@ -578,7 +621,6 @@ export function applyTransactionEffect(state, tx, direction = 1) {
 
   return {
     ...state,
-    totalSavings,
     unallocatedPool,
     leftoverPool,
     wallets,
@@ -600,12 +642,11 @@ export function walletDebitFor(tx) {
     case 'expense':
     case 'bill':
     case 'debt':
-    case 'savings_add':
       return { walletId: tx.walletId, required: amt };
     case 'transfer':
       return { walletId: tx.fromWalletId, required: r2(amt + Math.max(0, num(tx.fee))) };
     default:
-      return null; // income at savings_withdraw ay nagdadagdag lang sa wallet
+      return null; // income ay nagdadagdag lang sa wallet
   }
 }
 
@@ -633,7 +674,6 @@ export function walletsWithoutTx(wallets, tx) {
     debts: [],
     cycle: { id: tx.cycleId ?? 'legacy' },
     currentMonthKey: '',
-    totalSavings: 0,
     unallocatedPool: 0,
     leftoverPool: 0,
   };
@@ -651,6 +691,9 @@ export function saveTransaction(prev, payload, existingId = null, ctx = {}) {
   if (payload?.type === 'leftover') {
     return { error: 'Hindi na sinusuportahan ang Leftover transaction: display lang na ang leftover.' };
   }
+  if (payload?.type === 'savings_add' || payload?.type === 'savings_withdraw') {
+    return { error: 'Wala nang Savings sa PesoEnvelope. Gamitin ang Expense, Bill, Hulugan o Transfer.' };
+  }
 
   const status = ctx.status || getCycleStatus(prev.cycle);
   const nowIso = ctx.now || new Date().toISOString();
@@ -662,6 +705,9 @@ export function saveTransaction(prev, payload, existingId = null, ctx = {}) {
   if (existingId) {
     oldTx = prev.transactions.find((t) => t.id === existingId);
     if (!oldTx) return { error: 'Hindi mahanap ang transaction.' };
+    if (oldTx.type === 'savings_add' || oldTx.type === 'savings_withdraw') {
+      return { error: 'Lumang Savings entry ito at hindi na pwedeng i-edit. I-delete na lang para maibalik ang balance.' };
+    }
     if (oldTx.type === 'leftover') {
       return { error: 'Lumang Leftover entry ito at hindi na pwedeng i-edit. I-delete na lang para maibalik ang balance.' };
     }
@@ -677,6 +723,16 @@ export function saveTransaction(prev, payload, existingId = null, ctx = {}) {
     const bill = base.bills.find((b) => b.id === clean.billId);
     if (!bill) return { error: 'Hindi mahanap ang bill.' };
     if (bill.isPaid) return { error: 'Bayad na ang bill na ito ngayong buwan.' };
+  }
+
+  // Gastos mula sa Buffer: hindi pwedeng lumampas sa running balance ng Buffer
+  if (clean.type === 'expense') {
+    const target = base.envelopes.find((e) => e.id === clean.envelopeId);
+    if (target?.isBuffer && num(target.balance) + EPS < amount) {
+      return {
+        error: `Kulang ang Buffer. Available: ₱${fmt(num(target.balance))} • Kailangan: ₱${fmt(amount)}. Mag-top up muna ng Buffer o pumili ng ibang envelope.`,
+      };
+    }
   }
 
   // Sapat ba ang balance ng wallet na babawasan? (Sa edit, ibinalik na ng `base` ang dating bayad.)
@@ -707,14 +763,14 @@ export function saveTransaction(prev, payload, existingId = null, ctx = {}) {
   if (applied.unallocatedPool < -EPS) {
     return {
       error:
-        'Hindi ma-save: nailaan na sa envelopes o nagamit na sa bills / hulugan / savings ang perang ito. Bawasan muna ang allocations.',
+        'Hindi ma-save: nailaan na sa envelopes o nagamit na sa bills / hulugan ang perang ito. Bawasan muna ang allocations.',
     };
   }
 
   const transactions = oldTx
     ? prev.transactions.map((t) => (t.id === oldTx.id ? tx : t))
     : [tx, ...prev.transactions];
-  return { state: rebalancePool({ ...applied, transactions }), tx };
+  return { state: rebalancePool(settleBuffer({ ...applied, transactions })), tx };
 }
 
 export function deleteTransaction(prev, txId) {
@@ -723,10 +779,10 @@ export function deleteTransaction(prev, txId) {
   const reverted = applyTransactionEffect(prev, tx, -1);
   if (reverted.unallocatedPool < -EPS) {
     return {
-      error: `Hindi ma-delete: ₱${fmt(-reverted.unallocatedPool)} ng income na ito ay nailaan na sa envelopes o nagamit na sa bills / hulugan / savings. Bawasan muna ang allocations.`,
+      error: `Hindi ma-delete: ₱${fmt(-reverted.unallocatedPool)} ng income na ito ay nailaan na sa envelopes o nagamit na sa bills / hulugan. Bawasan muna ang allocations.`,
     };
   }
-  return { state: rebalancePool({ ...reverted, transactions: prev.transactions.filter((t) => t.id !== txId) }) };
+  return { state: rebalancePool(settleBuffer({ ...reverted, transactions: prev.transactions.filter((t) => t.id !== txId) })) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -744,6 +800,7 @@ export function setEnvelopeLimit(prev, envId, week, value, status = getCycleStat
   }
   const env = prev.envelopes.find((e) => e.id === envId);
   if (!env) return { error: 'Hindi mahanap ang envelope.' };
+  if (env.isBuffer) return { error: 'Ang Buffer ay rollover fund, walang weekly target. Gamitin ang Top-up.' };
 
   const target = r2(value);
   if (!Number.isFinite(target) || target < 0) return { error: 'Maglagay ng valid na amount (0 o higit pa).' };
@@ -763,13 +820,15 @@ export function setEnvelopeLimit(prev, envId, week, value, status = getCycleStat
   }
 
   return {
-    state: rebalancePool({
-      ...prev,
-      unallocatedPool: Math.max(0, r2(prev.unallocatedPool - delta)),
-      envelopes: prev.envelopes.map((e) =>
-        e.id === envId ? { ...e, limits: { ...e.limits, [week]: target } } : e
-      ),
-    }),
+    state: rebalancePool(
+      settleBuffer({
+        ...prev,
+        unallocatedPool: Math.max(0, r2(prev.unallocatedPool - delta)),
+        envelopes: prev.envelopes.map((e) =>
+          e.id === envId ? { ...e, limits: { ...e.limits, [week]: target } } : e
+        ),
+      })
+    ),
   };
 }
 
@@ -799,6 +858,7 @@ export function addEnvelope(prev, name, week, amount = 0, status = getCycleStatu
     name: trimmed,
     limits: { 1: 0, 2: 0 },
     spentByWeek: { 1: 0, 2: 0 },
+    covered: { 1: 0, 2: 0 },
     isBuffer: false,
     icon: 'Utensils',
   };
@@ -850,29 +910,89 @@ export function deleteEnvelope(prev, envId, status = getCycleStatus(prev.cycle))
   };
 }
 
-/** Cover overspend ng isang envelope gamit ang Buffer ng PAREHONG week. */
-export function applyCoverOverspend(prev, envId, week) {
-  if (week !== 1 && week !== 2) return { error: 'Invalid na week.' };
-  const env = prev.envelopes.find((e) => e.id === envId);
-  const buffer = prev.envelopes.find((e) => e.isBuffer);
-  if (!env || env.isBuffer) return { error: 'Hindi pwedeng i-cover ang envelope na ito.' };
-  if (!buffer) return { error: 'Walang Buffer envelope.' };
-  const deficit = r2(envSpent(env, week) - envLimit(env, week));
-  if (deficit <= EPS) return { error: 'Hindi overspent ang envelope.' };
-  const bufferLeft = r2(envLimit(buffer, week) - envSpent(buffer, week));
-  if (bufferLeft + EPS < deficit) return { error: `Kulang ang Buffer ng Week ${week}.` };
+/* ------------------------------------------------------------------ */
+/* Buffer = isang rollover fund (hindi nagre-reset kada linggo / cycle)  */
+/* ------------------------------------------------------------------ */
+export const bufferOf = (state) => state.envelopes.find((e) => e.isBuffer) || null;
+
+/** Kabuuang overspend na kusang sinalo ng Buffer ngayong cycle. */
+export const bufferAbsorbed = (envelopes) =>
+  r2(envelopes.filter((e) => !e.isBuffer).reduce((sum, e) => sum + envCovered(e, 1) + envCovered(e, 2), 0));
+
+/**
+ * Kusang saluhin ng Buffer ang overspend ng ibang envelopes (gamit ang running balance nito).
+ * Reversible: kapag nabawasan ang overspend (na-edit / na-delete ang gastos, o tinaasan ang target),
+ * ibinabalik sa Buffer ang sobrang nasalo. Kapag kulang ang balance, ang natitira ay mananatiling "over"
+ * hanggang mag-top up (kusa itong sasaluhin). Tinatawag pagkatapos ng bawat pagbabago sa gastos / target.
+ */
+export function settleBuffer(state) {
+  const buf = bufferOf(state);
+  if (!buf) return state;
+  let balance = Math.max(0, num(buf.balance));
+  let changed = false;
+  const envelopes = state.envelopes.map((e) => {
+    if (e.isBuffer) return e;
+    const covered = { 1: envCovered(e, 1), 2: envCovered(e, 2) };
+    let touched = false;
+    for (const w of [1, 2]) {
+      const needed = Math.max(0, r2(envSpent(e, w) - envLimit(e, w)));
+      const cur = covered[w];
+      if (needed < cur - EPS) {
+        balance = r2(balance + (cur - needed));
+        covered[w] = needed;
+        touched = true;
+      } else if (needed > cur + EPS && balance > EPS) {
+        const take = r2(Math.min(needed - cur, balance));
+        balance = r2(balance - take);
+        covered[w] = r2(cur + take);
+        touched = true;
+      }
+    }
+    if (!touched) return e;
+    changed = true;
+    return { ...e, covered };
+  });
+  if (!changed) return state;
+  return { ...state, envelopes: envelopes.map((e) => (e.isBuffer ? { ...e, balance } : e)) };
+}
+
+/** Top-up ng Buffer mula sa Unallocated Pool. Hindi pwedeng lumagpas sa available na pool. */
+export function topUpBuffer(prev, amount) {
+  const amt = r2(amount);
+  if (!Number.isFinite(amt) || amt <= 0) return { error: ZERO_AMOUNT_ERROR };
+  const buf = bufferOf(prev);
+  if (!buf) return { error: 'Walang Buffer.' };
+  const pool = r2(num(prev.unallocatedPool));
+  if (amt > pool + EPS) {
+    return {
+      error: `Kulang ang Unallocated Pool! Available ₱${fmt(pool)}, kulang pa ng ₱${fmt(r2(amt - pool))} para sa top-up na ₱${fmt(amt)}.`,
+    };
+  }
+  const before = r2(num(buf.balance));
+  const topped = {
+    ...prev,
+    unallocatedPool: Math.max(0, r2(pool - amt)),
+    envelopes: prev.envelopes.map((e) => (e.id === buf.id ? { ...e, balance: r2(before + amt) } : e)),
+  };
+  const settled = settleBuffer(topped);
+  const absorbedNow = r2(bufferAbsorbed(settled.envelopes) - bufferAbsorbed(prev.envelopes));
+  return { state: rebalancePool(settled), absorbedNow: Math.max(0, absorbedNow) };
+}
+
+/** Ibalik ang bahagi ng Buffer sa Unallocated Pool (hindi lalampas sa balance ng Buffer). */
+export function returnBufferToPool(prev, amount) {
+  const amt = r2(amount);
+  if (!Number.isFinite(amt) || amt <= 0) return { error: ZERO_AMOUNT_ERROR };
+  const buf = bufferOf(prev);
+  if (!buf) return { error: 'Walang Buffer.' };
+  const bal = r2(num(buf.balance));
+  if (amt > bal + EPS) return { error: `Kulang ang Buffer. Available ₱${fmt(bal)}, hindi kayang ibalik ang ₱${fmt(amt)}.` };
   return {
-    deficit,
-    state: {
+    state: rebalancePool({
       ...prev,
-      envelopes: prev.envelopes.map((e) => {
-        if (e.id === env.id)
-          return { ...e, spentByWeek: { ...e.spentByWeek, [week]: envLimit(e, week) } };
-        if (e.id === buffer.id)
-          return { ...e, spentByWeek: { ...e.spentByWeek, [week]: r2(envSpent(e, week) + deficit) } };
-        return e;
-      }),
-    },
+      unallocatedPool: r2(num(prev.unallocatedPool) + amt),
+      envelopes: prev.envelopes.map((e) => (e.id === buf.id ? { ...e, balance: Math.max(0, r2(bal - amt)) } : e)),
+    }),
   };
 }
 
@@ -893,7 +1013,7 @@ export function startCycle(prev, dateKey, today = localDateKey()) {
     return { state: { ...prev, cycle: { ...prev.cycle, startDate: dateKey } } };
   }
 
-  // Bagong sahod: bagong cycle. Targets at spent ay nagre-reset; ang Unallocated Pool ay naka-carry over.
+  // Bagong sahod: bagong cycle. Targets at spent ay nagre-reset; ang Unallocated Pool at Buffer ay naka-carry over.
   return {
     state: {
       ...prev,
@@ -901,11 +1021,101 @@ export function startCycle(prev, dateKey, today = localDateKey()) {
         id: newId(`cycle-${dateKey}`),
         startDate: dateKey,
       },
+      // Targets, spent at sinalo ay nagre-reset. Ang `balance` ng Buffer ay HINDI: rollover ito.
       envelopes: prev.envelopes.map((e) => ({
         ...e,
         limits: { 1: 0, 2: 0 },
         spentByWeek: { 1: 0, 2: 0 },
+        ...(e.isBuffer ? {} : { covered: { 1: 0, 2: 0 } }),
       })),
     },
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Cards / Wallets: idagdag, i-edit, i-remove (may guard)               */
+/* ------------------------------------------------------------------ */
+export const MAX_WALLET_NAME = 24;
+export const WALLET_TYPES = [
+  { id: 'bank', label: 'Bank' },
+  { id: 'ewallet', label: 'E-Wallet' },
+  { id: 'cash', label: 'Cash' },
+];
+const WALLET_STYLES = [
+  { gradient: 'from-emerald-400 via-teal-600 to-slate-900', badgeColor: 'bg-emerald-400/20 text-emerald-200 border-emerald-300/30' },
+  { gradient: 'from-blue-500 via-indigo-700 to-slate-950', badgeColor: 'bg-blue-400/20 text-blue-200 border-blue-300/30' },
+  { gradient: 'from-violet-500 via-purple-700 to-slate-950', badgeColor: 'bg-violet-400/20 text-violet-200 border-violet-300/30' },
+  { gradient: 'from-cyan-400 via-emerald-600 to-slate-950', badgeColor: 'bg-cyan-400/20 text-cyan-200 border-cyan-300/30' },
+  { gradient: 'from-rose-500 via-pink-700 to-slate-950', badgeColor: 'bg-rose-400/20 text-rose-200 border-rose-300/30' },
+  { gradient: 'from-amber-400 via-orange-600 to-stone-900', badgeColor: 'bg-amber-400/20 text-amber-200 border-amber-300/30' },
+];
+
+const cleanName = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+const cleanLast4 = (v) => String(v ?? '').replace(/\D/g, '').slice(0, 4);
+
+/** Error message kung blangko / masyadong mahaba / duplicate ang pangalan ng card. Null kung ok. */
+export function walletNameError(wallets, name, exceptId = null) {
+  const clean = cleanName(name);
+  if (!clean) return 'Maglagay ng pangalan ng card.';
+  if (clean.length > MAX_WALLET_NAME) return `Hanggang ${MAX_WALLET_NAME} characters lang ang pangalan ng card.`;
+  const dup = wallets.find((w) => w.id !== exceptId && cleanName(w.name).toLowerCase() === clean.toLowerCase());
+  return dup ? `May card na may pangalang "${dup.name}". Pumili ng ibang pangalan.` : null;
+}
+
+/** Magdagdag ng card / wallet na aktwal mong ginagamit. Ang initial balance ay hindi pwedeng negatibo. */
+export function addWallet(prev, { name, balance = 0, type = 'bank', last4 = '' } = {}) {
+  const nameErr = walletNameError(prev.wallets, name);
+  if (nameErr) return { error: nameErr };
+  const bal = r2(num(balance));
+  if (!Number.isFinite(bal) || bal < 0) return { error: 'Ang initial balance ay hindi pwedeng negatibo.' };
+  const kind = WALLET_TYPES.some((t) => t.id === type) ? type : 'bank';
+  const style = WALLET_STYLES[prev.wallets.length % WALLET_STYLES.length];
+  const wallet = {
+    id: newId('w'),
+    name: cleanName(name),
+    type: kind,
+    last4: kind === 'cash' ? 'CASH' : cleanLast4(last4),
+    balance: bal,
+    ...style,
+  };
+  return { state: { ...prev, wallets: [...prev.wallets, wallet] }, wallet };
+}
+
+/** I-edit ang pangalan, uri at last 4 digits. Hindi ginagalaw ang balance (galing lang ito sa transactions). */
+export function updateWallet(prev, walletId, { name, type, last4 } = {}) {
+  const w = prev.wallets.find((x) => x.id === walletId);
+  if (!w) return { error: 'Hindi mahanap ang card.' };
+  const nextName = name === undefined ? w.name : name;
+  const nameErr = walletNameError(prev.wallets, nextName, walletId);
+  if (nameErr) return { error: nameErr };
+  const kind = type === undefined ? w.type : WALLET_TYPES.some((t) => t.id === type) ? type : w.type;
+  const digits = last4 === undefined ? (w.last4 === 'CASH' ? '' : w.last4) : cleanLast4(last4);
+  const next = { ...w, name: cleanName(nextName), type: kind, last4: kind === 'cash' ? 'CASH' : digits };
+  return { state: { ...prev, wallets: prev.wallets.map((x) => (x.id === walletId ? next : x)) } };
+}
+
+/** Impormasyon bago mag-remove ng card: balance, ilang transaction ang gumamit dito, at kung huli na ito. */
+export function walletRemovalInfo(state, walletId) {
+  const w = state.wallets.find((x) => x.id === walletId);
+  const txCount = state.transactions.filter(
+    (t) => t.walletId === walletId || t.fromWalletId === walletId || t.toWalletId === walletId
+  ).length;
+  return { wallet: w || null, balance: r2(num(w?.balance)), txCount, isLast: state.wallets.length <= 1 };
+}
+
+/**
+ * I-remove ang card. GUARD: hindi pwede kung may balance pa (i-transfer muna) o kung ito na ang huling card.
+ * Kung may history pa (txCount > 0), nananatili ang mga transaction (lalabas na "Deleted card"); ang UI ang
+ * nagpapakita ng warning at humihingi ng confirmation bago tawagin ito.
+ */
+export function removeWallet(prev, walletId) {
+  const info = walletRemovalInfo(prev, walletId);
+  if (!info.wallet) return { error: 'Hindi mahanap ang card.' };
+  if (info.isLast) return { error: 'Kailangan ng kahit isang card. Magdagdag muna ng bago bago i-remove ito.' };
+  if (Math.abs(info.balance) > EPS) {
+    return {
+      error: `May ₱${fmt(info.balance)} pang balance ang ${info.wallet.name}. I-transfer muna sa ibang card bago i-remove.`,
+    };
+  }
+  return { state: { ...prev, wallets: prev.wallets.filter((w) => w.id !== walletId) }, txCount: info.txCount };
 }

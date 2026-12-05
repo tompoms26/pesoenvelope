@@ -1,4 +1,29 @@
-# PesoEnvelope: Envelope rename / delete, Buffer-last, cleaner Pool card, smoother amount inputs
+# PesoEnvelope: Walang Savings, Buffer rollover fund, setable na cards
+
+## Mga pagbabago
+1. **Tinanggal ang Total Savings at savings logic.** Wala na ang Total Savings card at `+ / − Savings` sa Wallets, ang Savings tab sa Quick Add, at ang `totalSavings` sa state (tinatanggal ng migration). Hindi na pwedeng mag-log ng savings (may malinaw na error). Ang mga **lumang savings entry** sa history ay hindi na ma-edit pero pwedeng i-delete (ibinabalik ang wallet balance at pool). Tinanggal din ang `Savings paid` sa mga mensahe.
+2. **Buffer = non-resetting rollover fund.**
+   - May running `balance` ang Buffer (hindi weekly envelope; walang weekly target at hindi kasama sa weekly totals / Natirang Budget).
+   - **Top up** mula sa Unallocated Pool, na may guard laban sa lampas sa available na pool at sa `<= 0` amount. May maliit na **Ibalik sa Pool** para sa pagkakamali.
+   - **Kusang sinasalo** ang overspend ng ibang envelopes. Bumababa ang Buffer; ang envelope ay may `Sinalo ng Buffer: ₱X` at hindi na "over". Reversible: kapag na-edit/na-delete ang gastos o tinaasan ang target, ibinabalik sa Buffer ang sobrang nasalo. Kapag kulang ang Buffer, ang sobra ay "over" at kusang sasaluhin kapag nag-top up. Wala nang manual `Cover` button.
+   - **Gastos direkta sa Buffer** (Expense -> Buffer): bumababa ang balance; may guard kapag lampas sa balance.
+   - **Hindi nagre-reset sa Start Week 1** (targets, spent at sinalo lang ang nagre-reset). Naka-pin sa pinakababa, protektado sa delete, at may hiwalay na dashed violet na fund card (Buffer • Rollover) na may balance, sinalo / nagastos, at top-up input.
+   - Ang lumang weekly Buffer ay awtomatikong ginagawang `balance` (hindi nagamit na allocation), kaya hindi nawawala ang pera.
+3. **Buffer pill** sa kanang bahagi ng `Natirang Budget` box (balance + `sinalo ₱X`); i-tap para pumunta sa Buffer card.
+4. **Setable na cards / wallets.** Isang starter card (Cash on Hand) na lang ang default sa bagong data (hindi ginagalaw ang mga card ng existing users). **Add** (pangalan, uri, last 4, initial balance), **Edit** (pangalan, uri, last 4; hindi ang balance) at **Remove** na may guard: bawal kung may balance pa o kung huling card; may warning/confirm kapag may history pa (nananatili ang mga transaction, lalabas na "Card"). Walang blangko / duplicate na pangalan.
+5. **Pinanatili:** rename (pencil), delete ng envelope na may refund warning (walang refund kung zero, hindi ibinabalik ang nagastos o naka-lock na week, protektado ang Buffer), at walang spinner arrows sa number inputs.
+
+## Hindi ginalaw
+`schemaVersion` (6), Unallocated Pool logic, Days Before Payday + Set, wallet balance / zero guards, Firestore sync, dark neon glassmorphism UI.
+
+## Mga binagong file
+`src/logic.js`, `src/initialData.js`, `src/App.jsx`, `src/components/BudgetsTab.jsx`, `WalletsTab.jsx` (rewrite), `QuickAddModal.jsx`, `DashboardTab.jsx`, `tests/logic.test.mjs`, `README.md`, `CHANGES.md`.
+
+---
+
+# Nakaraang update (Envelope rename / delete, Buffer-last)
+
+## PesoEnvelope: Envelope rename / delete, Buffer-last, cleaner Pool card, smoother amount inputs
 
 ## Mga pagbabago
 1. **Rename envelope (pencil icon):** nasa tabi ng pangalan ng bawat envelope sa Envelopes tab (Enter = save, Esc = cancel). Hindi nagbabago ang `Spent`, left, Week 1 / Week 2 allocations at `BUFFER` flag. Bawal ang blangko, duplicate (hindi case-sensitive) at lampas 30 characters. Naka-sync sa state, localStorage at Firestore. Ang Buffer ay pwede ring i-rename pero Buffer pa rin.
