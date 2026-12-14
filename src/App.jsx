@@ -34,6 +34,9 @@ import {
   addDebt,
   updateDebt,
   removeDebt,
+  dismissBillOverdue,
+  billOverdue,
+  formatMonthKey,
   addWallet,
   updateWallet,
   removeWallet,
@@ -50,8 +53,15 @@ import BudgetsTab from './components/BudgetsTab';
 import WalletsTab from './components/WalletsTab';
 import ReportsTab from './components/ReportsTab';
 import QuickAddModal from './components/QuickAddModal';
+import PayBillChooser from './components/PayBillChooser';
 
 const OWNER_KEY = 'peso_envelope_owner';
+
+// Mensahe pagpasok ng bagong buwan: sabihin kung may bills na hindi nabayaran noong nakaraang buwan.
+const rolloverMessage = (newOverdue) =>
+  newOverdue && newOverdue.billCount > 0
+    ? `New month! May ${newOverdue.billCount} bill na hindi nabayaran noong nakaraang buwan (₱${fmt(newOverdue.total)} delay). Tingnan sa Upcoming Monthly Bills.`
+    : 'New month detected! Monthly bills auto-spawned.';
 
 const poolNotice = ({ before, after }) =>
   `Na-update ang Unallocated Pool: ₱${fmt(before)} → ₱${fmt(after)} (isinama ang income ngayong buwan at ang mga bayad na bills / hulugan).`;
@@ -96,6 +106,8 @@ export default function App() {
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [modalInitialTab, setModalInitialTab] = useState('expense');
   const [prefillBill, setPrefillBill] = useState(null);
+  const [billPlan, setBillPlan] = useState(null);
+  const [payChooserBillId, setPayChooserBillId] = useState(null);
   const [prefillDebt, setPrefillDebt] = useState(null);
   const [editingTx, setEditingTx] = useState(null);
   const [user, setUser] = useState(null);
@@ -155,7 +167,7 @@ export default function App() {
       if (snapshot.exists()) {
         const raw = snapshot.data();
         const needsWriteBack = raw.schemaVersion !== SCHEMA_VERSION; // lumang schema -> i-save ang migrated
-        const { state, rolledOver } = checkMonthlyRollover(raw);
+        const { state, rolledOver, newOverdue } = checkMonthlyRollover(raw);
         dataRef.current = state;
         setData(state);
         saveLocal(state);
@@ -165,7 +177,7 @@ export default function App() {
           noticeShown.current = true;
           showToast(poolNotice(change), 8000);
         } else if (rolledOver) {
-          showToast('New month detected! Monthly bills auto-spawned.');
+          showToast(rolloverMessage(newOverdue), newOverdue?.billCount ? 9000 : undefined);
         }
       } else {
         // Cache-only na walang doc ay hindi patunay na wala sa cloud. Hintayin ang server.
@@ -184,10 +196,10 @@ export default function App() {
   useEffect(() => {
     const tick = () => {
       setTodayKey(localDateKey());
-      const { state, rolledOver } = checkMonthlyRollover(dataRef.current);
+      const { state, rolledOver, newOverdue } = checkMonthlyRollover(dataRef.current);
       if (rolledOver) {
         commit(state);
-        showToast('New month detected! Monthly bills auto-spawned.');
+        showToast(rolloverMessage(newOverdue), newOverdue?.billCount ? 9000 : undefined);
       }
     };
     const onVisible = () => {
@@ -229,6 +241,7 @@ export default function App() {
     if (res.error) return res.error;
     commit(res.state);
     setPrefillBill(null);
+    setBillPlan(null);
     setPrefillDebt(null);
     setEditingTx(null);
     showToast(
@@ -423,9 +436,30 @@ export default function App() {
     showToast('Data reset to fresh start!');
   };
 
-  const openModalWith = ({ tab = 'expense', bill = null, debt = null, tx = null }) => {
+  const chooserBill = data.bills.find((b) => b.id === payChooserBillId) || null;
+  useEffect(() => {
+    // Isara ang chooser kung wala na ang bill o wala nang delay (hal. na-ignore lahat).
+    if (payChooserBillId && !(chooserBill && billOverdue(chooserBill).length > 0)) setPayChooserBillId(null);
+  }, [payChooserBillId, chooserBill]);
+
+  // Pay Now: kapag may DELAY ang bill, itanong muna kung buo o delay muna. Kung wala, diretso sa karaniwang bayad.
+  const handlePayBill = (bill) => {
+    if (billOverdue(bill).length > 0) setPayChooserBillId(bill.id);
+    else openModalWith({ tab: 'bill', bill });
+  };
+
+  const handleDismissOverdue = (billId, monthKey) => {
+    const res = dismissBillOverdue(dataRef.current, billId, monthKey);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast(`Na-ignore ang delay ng ${formatMonthKey(monthKey)}.`);
+    return null;
+  };
+
+  const openModalWith = ({ tab = 'expense', bill = null, debt = null, tx = null, plan = null }) => {
     setModalInitialTab(tab);
     setPrefillBill(bill);
+    setBillPlan(plan);
     setPrefillDebt(debt);
     setEditingTx(tx);
     setIsAddOpen(true);
@@ -497,7 +531,7 @@ export default function App() {
               currentMonthKey={data.currentMonthKey}
               cycleStatus={cycleStatus}
               onSetPaydayDays={handleSetPaydayDays}
-              onPayBill={(bill) => openModalWith({ tab: 'bill', bill })}
+              onPayBill={handlePayBill}
               onPayDebt={(debt) => openModalWith({ tab: 'debt', debt })}
               onGoToEnvelopes={() => setActiveTab('budgets')}
               onEditTransaction={(tx) => openModalWith({ tx })}
@@ -608,6 +642,7 @@ export default function App() {
           onClose={() => {
             setIsAddOpen(false);
             setPrefillBill(null);
+            setBillPlan(null);
             setPrefillDebt(null);
             setEditingTx(null);
           }}
@@ -619,11 +654,26 @@ export default function App() {
           expenseWeek={expenseWeek}
           initialTab={modalInitialTab}
           prefillBill={prefillBill}
+          billPlan={billPlan}
           prefillDebt={prefillDebt}
           editingTx={editingTx}
           onSaveTransaction={handleSaveTransaction}
           onDeleteTransaction={handleDeleteTransaction}
         />
+
+        {chooserBill && billOverdue(chooserBill).length > 0 && (
+          <PayBillChooser
+            key={chooserBill.id}
+            bill={chooserBill}
+            currentMonthKey={data.currentMonthKey}
+            onClose={() => setPayChooserBillId(null)}
+            onDismissMonth={(monthKey) => handleDismissOverdue(chooserBill.id, monthKey)}
+            onContinue={(plan) => {
+              setPayChooserBillId(null);
+              openModalWith({ tab: 'bill', bill: chooserBill, plan });
+            }}
+          />
+        )}
       </div>
     </div>
   );

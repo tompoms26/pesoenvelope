@@ -17,6 +17,7 @@ import {
   walletsWithoutTx,
   insufficientMessage,
   ZERO_AMOUNT_ERROR,
+  formatMonthKey,
 } from '../logic';
 import { numericInputProps } from './numericInput';
 
@@ -32,6 +33,7 @@ export default function QuickAddModal({
   onSaveTransaction,
   onDeleteTransaction,
   prefillBill = null,
+  billPlan = null,
   prefillDebt = null,
   editingTx = null,
   initialTab = 'expense',
@@ -73,9 +75,11 @@ export default function QuickAddModal({
       setFee(editingTx.fee ? String(editingTx.fee) : '');
     } else if (prefillBill) {
       setTab('bill');
-      setAmount(String(prefillBill.estimatedAmount));
+      // May billPlan = bayad na may delay (halaga ay galing sa piniling buwan); wala = karaniwang bayad ngayong buwan.
+      const planned = billPlan ? billPlan.amount : prefillBill.estimatedAmount;
+      setAmount(String(planned));
       setTitle(prefillBill.name);
-      setWalletId(pickWalletId(prefillBill.estimatedAmount));
+      setWalletId(pickWalletId(planned));
     } else if (prefillDebt) {
       setTab('debt');
       const suggested = Math.min(prefillDebt.monthlySuggested, prefillDebt.remainingAmount);
@@ -110,6 +114,15 @@ export default function QuickAddModal({
 
   // Bills at Hulugan ay ibinabawas sa Unallocated Pool
   const poolType = view;
+  // Ano ang sinasaklawan ng bill payment na ito (para sa banner)
+  const billCoverage =
+    view !== 'bill'
+      ? null
+      : editingTx
+      ? { months: (editingTx.settledOverdue || []).map((o) => o.monthKey), current: editingTx.payCurrent !== false }
+      : billPlan
+      ? { months: billPlan.overdueMonths, current: billPlan.payCurrent }
+      : null;
   const typedAmount = parseFloat(amount) > 0 ? parseFloat(amount) : 0;
   const poolPreview = previewPoolDebit(poolType, typedAmount, unallocatedPool, editingTx);
 
@@ -143,6 +156,8 @@ export default function QuickAddModal({
         type: 'bill',
         billId: activeBill?.id || editingTx.billId,
         amount: numericAmount,
+        // Saklaw ng bayad (delay na buwan / kasalukuyang buwan). Sa edit, ang dating saklaw ang mananatili.
+        ...(billPlan && !editingTx ? { payCurrent: billPlan.payCurrent, overdueMonths: billPlan.overdueMonths } : {}),
         title: title.trim() || activeBill?.name || 'Monthly Bill',
         walletId,
       };
@@ -290,6 +305,14 @@ export default function QuickAddModal({
         )}
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {billCoverage && billCoverage.months.length > 0 && (
+            <div className="text-[11px] text-amber-100 bg-amber-500/10 border border-amber-400/30 rounded-xl px-3 py-2.5 leading-snug">
+              <div className="font-extrabold text-amber-200 mb-0.5">Sasaklawin ng bayad na ito:</div>
+              {billCoverage.months.map((m) => formatMonthKey(m)).join(', ')} <span className="font-bold">(delay)</span>
+              {billCoverage.current ? ' + ang bill ngayong buwan' : ''}
+              <div className="text-slate-400 mt-0.5">Pwede mong baguhin ang halaga kung iba ang aktwal na bayad.</div>
+            </div>
+          )}
           <div className="bg-slate-900/90 border border-white/10 rounded-2xl p-4 text-center">
             <label className="block text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1">
               {view === 'bill'

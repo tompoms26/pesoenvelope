@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Check, X, AlertTriangle } from 'lucide-react';
-import { fmt, ordinal, billRemovalInfo, debtRemovalInfo, MAX_BILL_NAME, MAX_DEBT_NAME } from '../logic';
+import { fmt, ordinal, billRemovalInfo, debtRemovalInfo, billDueSummary, formatMonthKey, MAX_BILL_NAME, MAX_DEBT_NAME } from '../logic';
 import { numericInputProps } from './numericInput';
 import SwipeRow from './SwipeRow';
 
@@ -74,11 +74,16 @@ export function BillRow({ bill, transactions, onUpdate, onRemove }) {
       (info.paidCount > 0
         ? ` Mananatili sa history ang ${info.paidCount} bayad (₱${fmt(info.paidTotal)})${info.paidThisMonth ? ', kasama ang PAID ngayong buwan' : ''}.`
         : '') +
+      (info.overdueCount > 0
+        ? `\n\nMay ${info.overdueCount} buwan na delay (₱${fmt(info.overdueTotal)}) na hindi na masusubaybayan kapag itinigil.`
+        : '') +
       `\nHindi magbabago ang wallet balances.`;
     if (!window.confirm(msg)) return;
     const err = onRemove(bill.id);
     if (err) setError(err);
   };
+
+  const dueInfo = billDueSummary(bill);
 
   if (editing) {
     return (
@@ -135,6 +140,11 @@ export function BillRow({ bill, transactions, onUpdate, onRemove }) {
           <div className="min-w-0">
             <span className="font-bold text-white">{bill.name}</span>
             <span className="text-slate-400 ml-2">Due {ordinal(bill.dueDay)}</span>
+            {dueInfo.hasOverdue && (
+              <div className="text-[10px] font-bold text-rose-300 mt-0.5">
+                Delay: {dueInfo.overdue.map((o) => formatMonthKey(o.monthKey)).join(', ')} • ₱{fmt(dueInfo.overdueTotal)}
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <span className="font-bold text-amber-200">~₱{bill.estimatedAmount.toLocaleString()}</span>

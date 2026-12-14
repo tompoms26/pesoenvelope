@@ -3,6 +3,7 @@ import {
   Wallet,
   PiggyBank,
   CalendarDays,
+  AlertTriangle,
   TrendingUp,
   TrendingDown,
   CalendarClock,
@@ -23,6 +24,9 @@ import {
   cycleLabel,
   daysBeforePayday,
   formatDateKey,
+  billDueSummary,
+  overdueSummary,
+  formatMonthKey,
 } from '../logic';
 import PaydayModal from './PaydayModal';
 
@@ -68,7 +72,9 @@ export default function DashboardTab({
     .filter((t) => t.type === 'expense' || t.type === 'bill' || t.type === 'debt')
     .reduce((sum, t) => sum + t.amount, 0);
 
-  const unpaidBills = bills.filter((b) => !b.isPaid);
+  // Bills na may kailangang bayaran: hindi pa bayad ngayong buwan O may delay mula sa nakaraang buwan
+  const unpaidBills = bills.filter((b) => billDueSummary(b).needsPayment);
+  const lateSummary = overdueSummary(bills);
   const activeDebts = debts.filter((d) => d.remainingAmount > 0);
 
   const getWalletName = (id) => wallets.find((w) => w.id === id)?.name || 'Card';
@@ -210,6 +216,20 @@ export default function DashboardTab({
           </span>
         </div>
 
+        {lateSummary.billCount > 0 && (
+          <div
+            role="alert"
+            className="mb-2.5 flex items-start gap-2 rounded-2xl border border-rose-400/40 bg-rose-500/10 px-3 py-2.5 text-[11px] leading-snug text-rose-100"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-px text-rose-300" />
+            <span>
+              <span className="font-extrabold">May delay na bills: ₱{lateSummary.total.toLocaleString()}</span> —{' '}
+              {lateSummary.items.map((i) => `${i.name} (${i.months.length === 1 ? formatMonthKey(i.months[0]) : `${i.months.length} buwan`})`).join(', ')}
+              . Hindi ito nagpapatong; bawat buwan ay hiwalay. Pindutin ang Pay Now para pumili.
+            </span>
+          </div>
+        )}
+
         {unpaidBills.length === 0 ? (
           <div className="bg-emerald-500/10 border border-emerald-400/25 rounded-2xl p-4 text-center">
             <p className="text-xs font-bold text-emerald-300">
@@ -218,7 +238,9 @@ export default function DashboardTab({
           </div>
         ) : (
           <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
-            {unpaidBills.map((bill) => (
+            {unpaidBills.map((bill) => {
+              const due = billDueSummary(bill);
+              return (
               <div
                 key={bill.id}
                 className="w-[calc((100%_-_1rem)/3)] min-w-[112px] glass-card border border-white/10 hover:border-amber-400/40 rounded-xl p-2.5 shadow-lg flex flex-col justify-between shrink-0 transition"
@@ -229,9 +251,16 @@ export default function DashboardTab({
                   </span>
                   <div className="text-xs font-bold text-white truncate">{bill.name}</div>
                   <div className="text-sm font-black text-amber-200 mt-0.5 truncate">
-                    ~₱{bill.estimatedAmount.toLocaleString()}
+                    ~₱{due.total.toLocaleString()}
                   </div>
-                  <div className="text-[9px] text-slate-400 mt-0.5">Est. amount</div>
+                  {due.hasOverdue ? (
+                    <div className="text-[9px] font-bold text-rose-300 mt-0.5 leading-tight">
+                      Delay: {due.overdue.length === 1 ? formatMonthKey(due.overdue[0].monthKey) : `${due.overdue.length} buwan`}
+                      {due.currentDue > 0 ? ' + ngayon' : ''}
+                    </div>
+                  ) : (
+                    <div className="text-[9px] text-slate-400 mt-0.5">Est. amount</div>
+                  )}
                 </div>
 
                 <button
@@ -241,7 +270,8 @@ export default function DashboardTab({
                   Pay Now
                 </button>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

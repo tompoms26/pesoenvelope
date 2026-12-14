@@ -76,3 +76,6 @@
 
 ## Swipe rows
 Swipe a row right to edit, left to delete (envelopes, monthly bills, hulugan). Works by touch and by mouse drag. Buffer can only be renamed. Removing a bill or hulugan never changes past transactions or wallet balances.
+
+## Delay bills
+Ang bill na hindi nabayaran sa isang buwan ay nagiging DELAY (hiwalay na entry kada buwan, hindi nagpapatong ng halaga). Sa Pay Now, pipili ka: bayaran nang buo, o delay muna. Ang delay ay hindi nagre-reserve ng pera sa pool.

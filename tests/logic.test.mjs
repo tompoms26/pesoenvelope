@@ -44,6 +44,13 @@ import {
   debtPaymentSummary,
   checkMonthlyRollover,
   MAX_BILL_NAME,
+  billDueSummary,
+  overdueSummary,
+  planBillPayment,
+  dismissBillOverdue,
+  formatMonthKey,
+  monthsBefore,
+  MAX_OVERDUE_MONTHS_PER_ROLLOVER,
 } from '../src/logic.js';
 import {
   SWIPE_ACTION_WIDTH,
@@ -58,6 +65,20 @@ import {
 } from '../src/swipe.js';
 import { INITIAL_DATA } from '../src/initialData.js';
 import { readFileSync } from 'node:fs';
+
+
+// Fixed na orasan: ang mga test ay hindi dapat nakadepende sa tunay na petsa (hal. paglipat ng buwan).
+const FIXED_NOW = Date.UTC(2026, 11, 14, 4, 0, 0); // Dec 14, 2026
+const RealDate = Date;
+globalThis.Date = class extends RealDate {
+  constructor(...args) {
+    if (args.length === 0) super(FIXED_NOW);
+    else super(...args);
+  }
+  static now() {
+    return FIXED_NOW;
+  }
+};
 
 const MONTH = '2026-12';
 // Maliit na default: isang Cash card lang. Ang tests ay gumagawa ng sarili nilang mga card.
@@ -707,7 +728,7 @@ test('Tinigil na bill: ang lumang bayad ay pwede pa ring i-edit at i-delete nang
 test('Pag-remove ng bill na hindi pa bayad: walang epekto sa pera at transactions', () => {
   const st = withBalance(fresh({ bills: [{ id: 'b1', name: 'Gym', estimatedAmount: 500, dueDay: 1, isPaid: false }] }), 'w-cash', 700);
   const res = removeBill(st, 'b1');
-  assert.deepEqual(res.info, { bill: st.bills[0], paidCount: 0, paidTotal: 0, paidThisMonth: false });
+  assert.deepEqual(res.info, { bill: st.bills[0], paidCount: 0, paidTotal: 0, paidThisMonth: false, overdueCount: 0, overdueTotal: 0 });
   assert.equal(snapshot(res.state), snapshot(st));
 });
 
@@ -894,4 +915,217 @@ test('Open-row store: isang row lang ang bukas; may notification at ligtas na pa
   setOpenSwipeId('c');
   assert.equal(notified, 3);
   setOpenSwipeId(null);
+});
+
+/* ================= Delay (overdue) bills ================= */
+const wifi = (over = {}) => ({ id: 'bw', name: 'Wifi', estimatedAmount: 1200, dueDay: 5, isPaid: false, overdue: [], startMonthKey: '2026-10', ...over });
+const billState = (bills, over = {}) => fresh({ currentMonthKey: '2026-11', bills, ...over });
+const fund = (st, amount = 20000, wallet = 'w-gotyme') =>
+  saveTransaction(withBalance(st, wallet, 0), { type: 'income', amount, title: 'Sahod', walletId: wallet }, null, { status: idle }).state;
+const bl = (st, id = 'bw') => st.bills.find((b) => b.id === id);
+const mo = (st, id = 'bw') => bl(st, id).overdue.map((o) => o.monthKey);
+
+test('Month helpers', () => {
+  assert.equal(formatMonthKey('2026-11'), 'Nov 2026');
+  assert.equal(formatMonthKey('bad'), 'bad');
+  assert.deepEqual(monthsBefore('2026-11', '2027-02'), ['2026-11', '2026-12', '2027-01']);
+  assert.deepEqual(monthsBefore('2026-11', '2026-11'), []);
+  assert.equal(monthsBefore('2000-01', '2026-11').length, MAX_OVERDUE_MONTHS_PER_ROLLOVER);
+  assert.equal(monthsBefore('2000-01', '2026-11').at(-1), '2026-10');
+});
+
+test('Rollover: ang hindi nabayarang bill ay nagiging DELAY (hindi nagpapatong ng halaga)', () => {
+  const st = billState([wifi(), wifi({ id: 'bp', name: 'Motor', isPaid: true })]);
+  const r = checkMonthlyRollover(st, '2026-12');
+  assert.equal(r.rolledOver, true);
+  assert.deepEqual(bl(r.state).overdue, [{ monthKey: '2026-11', amount: 1200 }]);
+  assert.deepEqual(bl(r.state, 'bp').overdue, []); // bayad = walang delay
+  assert.deepEqual(r.state.bills.map((b) => b.isPaid), [false, false]); // parehong UNPAID sa bagong buwan
+  assert.deepEqual(r.newOverdue, { billCount: 1, total: 1200 });
+  // sa susunod na buwan ulit: dalawang HIWALAY na entry, hindi 2,400 sa isang entry
+  const r2 = checkMonthlyRollover(r.state, '2027-01');
+  assert.deepEqual(bl(r2.state).overdue, [{ monthKey: '2026-11', amount: 1200 }, { monthKey: '2026-12', amount: 1200 }]);
+  assert.equal(billDueSummary(bl(r2.state)).total, 3600); // 2 delay + kasalukuyang buwan
+  // walang pagbabago kung parehong buwan pa rin (idempotent)
+  const again = checkMonthlyRollover(r2.state, '2027-01');
+  assert.equal(again.rolledOver, false);
+  assert.deepEqual(again.state.bills, r2.state.bills);
+  assert.deepEqual(migrateState(r2.state).bills, r2.state.bills);
+});
+
+test('Rollover: kasama ang mga buwang nalampasan (hindi nabuksan ang app) at iginagalang ang startMonthKey', () => {
+  const st = billState([wifi({ startMonthKey: '2026-10' }), wifi({ id: 'late', name: 'New', startMonthKey: '2027-01' })]);
+  const r = checkMonthlyRollover(st, '2027-02'); // Nov, Dec, Jan ang nalampasan
+  assert.deepEqual(mo(r.state), ['2026-11', '2026-12', '2027-01']);
+  assert.deepEqual(mo(r.state, 'late'), ['2027-01']); // nagsimula lang noong Jan
+  // nagbayad nang Nov pa lang: hindi delay ang Nov
+  const paidNov = checkMonthlyRollover(billState([wifi({ isPaid: true })]), '2027-02');
+  assert.deepEqual(mo(paidNov.state), ['2026-12', '2027-01']);
+});
+
+test('Rollover: walang gagalaw na pera / pool; hindi nagre-reserve ang delay', () => {
+  const st = fund(billState([wifi()]));
+  const r = checkMonthlyRollover(st, '2026-12');
+  assert.equal(r.state.unallocatedPool, st.unallocatedPool);
+  assert.deepEqual(r.state.wallets, st.wallets);
+});
+
+test('Legacy bill (walang overdue / startMonthKey) ay na-migrate nang ligtas', () => {
+  const m = migrateState(billState([{ id: 'x', name: 'Old', estimatedAmount: 500, dueDay: 1, isPaid: false }]));
+  assert.deepEqual(m.bills[0].overdue, []);
+  assert.equal(m.bills[0].startMonthKey, '2026-11');
+  const junk = migrateState(billState([wifi({ overdue: [{ monthKey: 'x', amount: 5 }, { monthKey: '2026-09', amount: 0 }, { monthKey: '2026-09', amount: 100 }, { monthKey: '2026-09', amount: 200 }] })]));
+  assert.deepEqual(junk.bills[0].overdue, [{ monthKey: '2026-09', amount: 100 }]);
+  assert.equal(addBill(billState([]), { name: 'New', estimatedAmount: 1 }).bill.startMonthKey, '2026-11');
+});
+
+const delayed = () => {
+  let st = fund(billState([wifi({ startMonthKey: '2026-09' })], { currentMonthKey: '2026-10' }));
+  st = checkMonthlyRollover(st, '2026-12').state; // delay: Oct, Nov ; kasalukuyan: Dec
+  return st;
+};
+
+test('Bayad NANG BUO (kasalukuyan + lahat ng delay): isang transaction, tama ang wallet at pool', () => {
+  const st = delayed();
+  const plan = planBillPayment(bl(st), { includeCurrent: true, months: mo(st) });
+  assert.deepEqual(plan, { amount: 3600, payCurrent: true, overdueMonths: ['2026-10', '2026-11'] });
+  const res = saveTransaction(st, { type: 'bill', billId: 'bw', amount: plan.amount, walletId: 'w-gotyme', title: 'Wifi', ...plan, amount: plan.amount });
+  assert.ok(!res.error, res.error);
+  assert.equal(bal(res.state, 'w-gotyme'), 20000 - 3600);
+  assert.equal(res.state.unallocatedPool, st.unallocatedPool - 3600); // ayon sa transaction
+  assert.equal(res.tx.poolDebit, 3600);
+  assert.equal(bl(res.state).isPaid, true);
+  assert.deepEqual(bl(res.state).overdue, []);
+  assert.deepEqual(res.tx.settledOverdue, [{ monthKey: '2026-10', amount: 1200 }, { monthKey: '2026-11', amount: 1200 }]);
+  assert.ok(!('overdueMonths' in res.tx));
+});
+
+test('DELAY MUNA: bayad lang ang mga delay; UNPAID pa rin ang kasalukuyang buwan', () => {
+  const st = delayed();
+  const plan = planBillPayment(bl(st), { includeCurrent: false, months: mo(st) });
+  assert.equal(plan.amount, 2400);
+  const res = saveTransaction(st, { type: 'bill', billId: 'bw', walletId: 'w-gotyme', title: 'Wifi', ...plan });
+  assert.ok(!res.error, res.error);
+  assert.equal(bl(res.state).isPaid, false);
+  assert.deepEqual(bl(res.state).overdue, []);
+  assert.equal(bal(res.state, 'w-gotyme'), 20000 - 2400);
+  assert.equal(res.state.unallocatedPool, st.unallocatedPool - 2400);
+  // pwede pang bayaran ang kasalukuyang buwan pagkatapos
+  const cur = saveTransaction(res.state, { type: 'bill', billId: 'bw', amount: 1200, walletId: 'w-gotyme', title: 'Wifi' });
+  assert.ok(!cur.error);
+  assert.equal(bl(cur.state).isPaid, true);
+});
+
+test('Isang delay na buwan lang ang babayaran; at delay kahit bayad na ang kasalukuyang buwan', () => {
+  let st = delayed();
+  const one = planBillPayment(bl(st), { months: ['2026-11'] });
+  let res = saveTransaction(st, { type: 'bill', billId: 'bw', walletId: 'w-gotyme', title: 'Wifi', ...one });
+  assert.deepEqual(mo(res.state), ['2026-10']);
+  // bayaran ang kasalukuyan, tapos ang natitirang delay
+  res = saveTransaction(res.state, { type: 'bill', billId: 'bw', amount: 1200, walletId: 'w-gotyme', title: 'Wifi' });
+  assert.equal(bl(res.state).isPaid, true);
+  assert.deepEqual(mo(res.state), ['2026-10']); // hindi nabayaran ng pagbayad ng kasalukuyan
+  assert.equal(billDueSummary(bl(res.state)).needsPayment, true);
+  assert.match(planBillPayment(bl(res.state), { includeCurrent: true }).error, /Bayad na/);
+  const last = saveTransaction(res.state, { type: 'bill', billId: 'bw', walletId: 'w-gotyme', title: 'Wifi', ...planBillPayment(bl(res.state), { months: ['2026-10'] }) });
+  assert.ok(!last.error);
+  assert.equal(billDueSummary(bl(last.state)).needsPayment, false);
+});
+
+test('Bayad na may delay: guards (kulang na balance, maling buwan, walang piniling buwan, bayad na)', () => {
+  const st = delayed();
+  const poor = withBalance(st, 'w-gotyme', 100);
+  const noMoney = saveTransaction(poor, { type: 'bill', billId: 'bw', amount: 3600, walletId: 'w-gotyme', title: 'x', payCurrent: true, overdueMonths: ['2026-10'] });
+  assert.match(noMoney.error, /Kulang ang balance ng GoTyme/);
+  assert.equal(noMoney.state, undefined);
+  assert.match(saveTransaction(st, { type: 'bill', billId: 'bw', amount: 10, walletId: 'w-gotyme', title: 'x', overdueMonths: ['2020-01'] }).error, /Walang delay na Jan 2020/);
+  assert.match(saveTransaction(st, { type: 'bill', billId: 'bw', amount: 10, walletId: 'w-gotyme', title: 'x', payCurrent: false, overdueMonths: [] }).error, /Pumili ng buwan/);
+  assert.equal(saveTransaction(st, { type: 'bill', billId: 'bw', walletId: 'w-gotyme', title: 'x', ...planBillPayment(bl(st), { months: ['2026-10'] }), amount: 0 }).error, ZERO_AMOUNT_ERROR);
+  assert.match(planBillPayment(bl(st), { months: ['2020-01'] }).error, /Walang delay/);
+  assert.match(planBillPayment(bl(st), {}).error, /Pumili ng buwan/);
+});
+
+test('Pool: ang bawas ay ayon sa transaction (hanggang sa kaya ng pool); walang negatibong pool', () => {
+  let st = delayed();
+  st = { ...st, unallocatedPool: 1000 };
+  const res = saveTransaction(st, { type: 'bill', billId: 'bw', walletId: 'w-gotyme', title: 'Wifi', ...planBillPayment(bl(st), { includeCurrent: true, months: mo(st) }) });
+  assert.ok(!res.error);
+  assert.equal(res.tx.poolDebit, 1000);
+  assert.equal(res.state.unallocatedPool, 0);
+  assert.equal(bal(res.state, 'w-gotyme'), 20000 - 3600);
+});
+
+test('Delete / edit ng bayad: ibinabalik ang delay at ang UNPAID; reversible', () => {
+  const st = delayed();
+  const plan = planBillPayment(bl(st), { includeCurrent: true, months: mo(st) });
+  const paid = saveTransaction(st, { type: 'bill', billId: 'bw', walletId: 'w-gotyme', title: 'Wifi', ...plan });
+  const tx = paid.tx;
+  // delete: bumabalik lahat
+  const del = deleteTransaction(paid.state, tx.id);
+  assert.ok(!del.error);
+  assert.deepEqual(bl(del.state).overdue, bl(st).overdue);
+  assert.equal(bl(del.state).isPaid, false);
+  assert.equal(bal(del.state, 'w-gotyme'), 20000);
+  assert.equal(del.state.unallocatedPool, st.unallocatedPool);
+  // edit ng halaga lang: pareho pa rin ang saklaw
+  const edit = saveTransaction(paid.state, { ...tx, amount: 3000 }, tx.id);
+  assert.ok(!edit.error, edit.error);
+  assert.deepEqual(bl(edit.state).overdue, []);
+  assert.equal(bl(edit.state).isPaid, true);
+  assert.equal(bal(edit.state, 'w-gotyme'), 20000 - 3000);
+  assert.deepEqual(edit.tx.settledOverdue, tx.settledOverdue);
+  // edit ng saklaw: gawing delay lang (hindi na kasama ang kasalukuyan)
+  const narrowed = saveTransaction(paid.state, { ...tx, payCurrent: false, overdueMonths: ['2026-10', '2026-11'], amount: 2400 }, tx.id);
+  assert.ok(!narrowed.error, narrowed.error);
+  assert.equal(bl(narrowed.state).isPaid, false);
+  assert.deepEqual(bl(narrowed.state).overdue, []);
+});
+
+test('I-ignore ang delay: walang gagalaw na pera, ibang buwan ay nananatili', () => {
+  const st = delayed();
+  const res = dismissBillOverdue(st, 'bw', '2026-10');
+  assert.ok(!res.error);
+  assert.deepEqual(mo(res.state), ['2026-11']);
+  assert.equal(snapshot(res.state), snapshot(st));
+  assert.match(dismissBillOverdue(st, 'bw', '2020-01').error, /Walang delay/);
+  assert.match(dismissBillOverdue(st, 'nope', '2026-10').error, /Hindi mahanap/);
+});
+
+test('billDueSummary at overdueSummary', () => {
+  const st = delayed();
+  const d = billDueSummary(bl(st));
+  assert.deepEqual([d.currentDue, d.overdueTotal, d.total, d.hasOverdue], [1200, 2400, 3600, true]);
+  assert.deepEqual(billDueSummary(wifi({ isPaid: true })).needsPayment, false);
+  const o = overdueSummary([...st.bills, wifi({ id: 'z', name: 'Clean' })]);
+  assert.deepEqual([o.billCount, o.monthCount, o.total], [1, 2, 2400]);
+  assert.deepEqual(o.items[0], { billId: 'bw', name: 'Wifi', months: ['2026-10', '2026-11'], total: 2400 });
+});
+
+test('I-edit ang estimated amount: hindi nagagalaw ang halaga ng mga lumang delay', () => {
+  const st = delayed();
+  const up = updateBill(st, 'bw', { name: 'Wifi', estimatedAmount: 1500, dueDay: 5 });
+  assert.deepEqual(bl(up.state).overdue, bl(st).overdue);
+  assert.equal(billDueSummary(bl(up.state)).total, 2400 + 1500);
+});
+
+test('Itigil ang bill na may delay: wala na ring delay; history at pera ay buo', () => {
+  const st = delayed();
+  const info = billRemovalInfo(st, 'bw');
+  assert.deepEqual([info.overdueCount, info.overdueTotal], [2, 2400]);
+  const res = removeBill(st, 'bw');
+  assert.equal(res.state.bills.length, 0);
+  assert.equal(snapshot(res.state), snapshot(st));
+});
+
+test('Lumang bill transaction (walang payCurrent / settledOverdue) ay gumagana pa rin', () => {
+  let st = fund(billState([wifi()], { currentMonthKey: '2026-12' }));
+  st = checkMonthlyRollover(st, '2026-12').state;
+  const res = saveTransaction(st, { type: 'bill', billId: 'bw', amount: 1200, walletId: 'w-gotyme', title: 'Wifi' });
+  assert.ok(!res.error);
+  assert.equal(bl(res.state).isPaid, true);
+  const legacy = { ...res.tx };
+  delete legacy.settledOverdue;
+  delete legacy.payCurrent;
+  const st2 = { ...res.state, transactions: [legacy] };
+  assert.equal(bl(deleteTransaction(st2, legacy.id).state).isPaid, false);
 });

@@ -397,6 +397,122 @@ export function poolShortfall(transactions) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Delay (overdue) bills                                                */
+/* Ang bill na hindi nabayaran sa isang buwan ay hindi nawawala: nagiging */
+/* "delay" ito. Bawat buwan ay HIWALAY na entry (monthKey + halaga na     */
+/* snapshot ng estimated amount noon). Hindi ito nagre-reserve ng pera   */
+/* sa pool: nababawasan lang ang pool kapag may aktwal na bayad.         */
+/* ------------------------------------------------------------------ */
+export const MAX_OVERDUE_MONTHS_PER_ROLLOVER = 24; // safety laban sa maling orasan ng device
+const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export const isMonthKey = (k) => typeof k === 'string' && MONTH_KEY_RE.test(k);
+/** '2026-11' -> 'Nov 2026' */
+export const formatMonthKey = (key) => (isMonthKey(key) ? `${MONTH_NAMES[Number(key.slice(5)) - 1]} ${key.slice(0, 4)}` : String(key ?? ''));
+
+export function nextMonthKey(key) {
+  const y = Number(key.slice(0, 4));
+  const m = Number(key.slice(5));
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+}
+
+/** Mga buwan mula `fromKey` hanggang BAGO ang `toKey`. Pinakabagong `max` lang ang ibinabalik. */
+export function monthsBefore(fromKey, toKey, max = MAX_OVERDUE_MONTHS_PER_ROLLOVER) {
+  const out = [];
+  let k = fromKey;
+  while (isMonthKey(k) && isMonthKey(toKey) && k < toKey && out.length < 2400) {
+    out.push(k);
+    k = nextMonthKey(k);
+  }
+  return out.slice(-max);
+}
+
+export const billOverdue = (bill) => (Array.isArray(bill?.overdue) ? bill.overdue : []);
+const sortOverdue = (list) => [...list].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+const mergeOverdue = (a, b) => {
+  const map = new Map();
+  for (const o of [...a, ...b]) if (!map.has(o.monthKey)) map.set(o.monthKey, o);
+  return sortOverdue([...map.values()]);
+};
+
+function migrateBill(b, currentMonthKey) {
+  const seen = new Map();
+  for (const o of Array.isArray(b?.overdue) ? b.overdue : []) {
+    const amount = r2(num(o?.amount));
+    if (isMonthKey(o?.monthKey) && amount > 0 && !seen.has(o.monthKey)) seen.set(o.monthKey, { monthKey: o.monthKey, amount });
+  }
+  return {
+    ...b,
+    estimatedAmount: num(b.estimatedAmount),
+    isPaid: Boolean(b.isPaid),
+    overdue: sortOverdue([...seen.values()]),
+    // Mula anong buwan sinusubaybayan ang bill (para hindi ma-delay ang mga buwan bago ito idagdag).
+    startMonthKey: isMonthKey(b?.startMonthKey) ? b.startMonthKey : currentMonthKey || '',
+  };
+}
+
+/** Buod ng kailangang bayaran sa isang bill: kasalukuyang buwan + mga delay. */
+export function billDueSummary(bill) {
+  const overdue = billOverdue(bill);
+  const overdueTotal = r2(overdue.reduce((sum, o) => sum + num(o.amount), 0));
+  const currentDue = bill?.isPaid ? 0 : r2(num(bill?.estimatedAmount));
+  return {
+    currentDue,
+    overdue,
+    overdueTotal,
+    total: r2(currentDue + overdueTotal),
+    hasOverdue: overdue.length > 0,
+    needsPayment: currentDue > 0 || overdue.length > 0,
+  };
+}
+
+/** Lahat ng delay sa lahat ng bills: para sa babala sa Dashboard. */
+export function overdueSummary(bills) {
+  const items = [];
+  let total = 0;
+  let monthCount = 0;
+  for (const b of bills || []) {
+    const d = billDueSummary(b);
+    if (!d.hasOverdue) continue;
+    items.push({ billId: b.id, name: b.name, months: d.overdue.map((o) => o.monthKey), total: d.overdueTotal });
+    total = r2(total + d.overdueTotal);
+    monthCount += d.overdue.length;
+  }
+  return { billCount: items.length, monthCount, total, items };
+}
+
+/**
+ * Plano ng isang bayad: aling mga buwan ang sasaklawin. `includeCurrent` = ang kasalukuyang buwan,
+ * `months` = mga delay na buwan. Bumabalik ng { amount, payCurrent, overdueMonths } o { error }.
+ * (Ang `amount` ay mungkahi lang: pwede itong baguhin ng user bago i-save.)
+ */
+export function planBillPayment(bill, { includeCurrent = false, months = [] } = {}) {
+  if (!bill) return { error: 'Hindi mahanap ang bill.' };
+  const overdue = billOverdue(bill);
+  const picked = [];
+  for (const m of new Set(months)) {
+    const entry = overdue.find((o) => o.monthKey === m);
+    if (!entry) return { error: `Walang delay na ${formatMonthKey(m)} para sa ${bill.name}.` };
+    picked.push(entry);
+  }
+  if (includeCurrent && bill.isPaid) return { error: 'Bayad na ang bill na ito ngayong buwan.' };
+  if (!includeCurrent && picked.length === 0) return { error: 'Pumili ng buwan na babayaran.' };
+  const amount = r2((includeCurrent ? num(bill.estimatedAmount) : 0) + picked.reduce((sum, o) => sum + num(o.amount), 0));
+  return { amount, payCurrent: includeCurrent, overdueMonths: sortOverdue(picked).map((o) => o.monthKey) };
+}
+
+/** I-ignore ang isang delay na buwan (hal. nabayaran na pala sa labas ng app). WALANG pera na gagalaw. */
+export function dismissBillOverdue(prev, billId, monthKey) {
+  const bill = prev.bills.find((b) => b.id === billId);
+  if (!bill) return { error: 'Hindi mahanap ang bill.' };
+  const entry = billOverdue(bill).find((o) => o.monthKey === monthKey);
+  if (!entry) return { error: `Walang delay na ${formatMonthKey(monthKey)}.` };
+  const next = { ...bill, overdue: billOverdue(bill).filter((o) => o.monthKey !== monthKey) };
+  return { state: { ...prev, bills: prev.bills.map((b) => (b.id === billId ? next : b)) }, entry };
+}
+
+/* ------------------------------------------------------------------ */
 /* Migration / sanitizing (ligtas para sa existing localStorage at Firestore data) */
 /* ------------------------------------------------------------------ */
 function migrateEnvelope(e) {
@@ -478,11 +594,7 @@ export function migrateState(raw, opts = {}) {
     })),
     paydayDays: sanitizePaydayDays(merged.paydayDays),
     envelopes: sortBufferLast(ensureBuffer((Array.isArray(merged.envelopes) ? merged.envelopes : []).map(migrateEnvelope))),
-    bills: (Array.isArray(merged.bills) ? merged.bills : []).map((b) => ({
-      ...b,
-      estimatedAmount: num(b.estimatedAmount),
-      isPaid: Boolean(b.isPaid),
-    })),
+    bills: (Array.isArray(merged.bills) ? merged.bills : []).map((b) => migrateBill(b, merged.currentMonthKey)),
     debts: (Array.isArray(merged.debts) ? merged.debts : []).map((d) => ({
       ...d,
       totalAmount: num(d.totalAmount),
@@ -513,13 +625,29 @@ export function checkMonthlyRollover(rawState, activeMonthKey = getCurrentMonthK
     return { state: { ...merged, currentMonthKey: activeMonthKey }, rolledOver: false };
   }
   if (merged.currentMonthKey < activeMonthKey) {
+    // Ang bill na hindi nabayaran sa buwang lumipas ay nagiging DELAY (hiwalay na entry kada buwan, walang
+    // patong-patong na halaga). Kasama ang mga buwang nalampasan nang hindi nabuksan ang app.
+    const missedMonths = monthsBefore(merged.currentMonthKey, activeMonthKey);
+    let newBills = 0;
+    let newTotal = 0;
+    const bills = merged.bills.map((b) => {
+      const added = [];
+      for (const m of missedMonths) {
+        if (b.startMonthKey && m < b.startMonthKey) continue; // wala pa ang bill noon
+        if (m === merged.currentMonthKey && b.isPaid) continue; // bayad
+        if (b.overdue.some((o) => o.monthKey === m)) continue;
+        added.push({ monthKey: m, amount: r2(num(b.estimatedAmount)) });
+      }
+      if (added.length) {
+        newBills += 1;
+        newTotal = r2(newTotal + added.reduce((sum, o) => sum + o.amount, 0));
+      }
+      return { ...b, isPaid: false, overdue: sortOverdue([...b.overdue, ...added]) };
+    });
     return {
-      state: {
-        ...merged,
-        currentMonthKey: activeMonthKey,
-        bills: merged.bills.map((b) => ({ ...b, isPaid: false })),
-      },
+      state: { ...merged, currentMonthKey: activeMonthKey, bills },
       rolledOver: true,
+      newOverdue: { billCount: newBills, total: newTotal },
     };
   }
   return { state: merged, rolledOver: false };
@@ -589,10 +717,24 @@ export function applyTransactionEffect(state, tx, direction = 1) {
     }
     case 'bill': {
       bump(tx.walletId, -direction * amt);
+      // `settledOverdue` = mga delay na buwan na binayaran ng transaction na ito (snapshot, para reversible).
+      // `payCurrent` = kasama ba ang kasalukuyang buwan (default true para sa mga lumang transaction).
+      const settled = Array.isArray(tx.settledOverdue) ? tx.settledOverdue : [];
+      const coversCurrent = tx.payCurrent !== false;
       // Ang bill ng nakaraang buwan ay hindi dapat makagalaw ng PAID status ng bill ngayong buwan.
-      if (monthKeyOf(tx.date) === state.currentMonthKey) {
-        bills = bills.map((b) => (b.id === tx.billId ? { ...b, isPaid: direction === 1 } : b));
-      }
+      const inCurrentMonth = monthKeyOf(tx.date) === state.currentMonthKey;
+      bills = bills.map((b) => {
+        if (b.id !== tx.billId) return b;
+        let overdue = billOverdue(b);
+        if (settled.length) {
+          overdue =
+            direction === 1
+              ? overdue.filter((o) => !settled.some((s) => s.monthKey === o.monthKey))
+              : mergeOverdue(overdue, settled);
+        }
+        const isPaid = coversCurrent && inCurrentMonth ? direction === 1 : b.isPaid;
+        return { ...b, overdue, isPaid };
+      });
       unallocatedPool = r2(unallocatedPool - direction * num(tx.poolDebit));
       break;
     }
@@ -719,10 +861,32 @@ export function saveTransaction(prev, payload, existingId = null, ctx = {}) {
     return { error: 'Pumili ng wallet.' };
   }
 
-  if (!existingId && clean.type === 'bill') {
+  if (clean.type === 'bill') {
     const bill = base.bills.find((b) => b.id === clean.billId);
-    if (!bill) return { error: 'Hindi mahanap ang bill.' };
-    if (bill.isPaid) return { error: 'Bayad na ang bill na ito ngayong buwan.' };
+    if (!existingId && !bill) return { error: 'Hindi mahanap ang bill.' };
+    // Ano ang sinasaklawan ng bayad: kasalukuyang buwan at/o mga delay na buwan. Sa edit, ang dating
+    // saklaw ang gagamitin kung walang bagong ibinigay.
+    const months = Array.isArray(clean.overdueMonths)
+      ? clean.overdueMonths
+      : (oldTx?.settledOverdue || []).map((o) => o.monthKey);
+    const payCurrent = clean.payCurrent === undefined ? (oldTx ? oldTx.payCurrent !== false : true) : Boolean(clean.payCurrent);
+    delete clean.overdueMonths;
+    if (bill) {
+      if (!existingId && payCurrent && bill.isPaid) return { error: 'Bayad na ang bill na ito ngayong buwan.' };
+      const settled = [];
+      for (const m of new Set(months)) {
+        const entry = billOverdue(bill).find((o) => o.monthKey === m);
+        if (!entry) return { error: `Walang delay na ${formatMonthKey(m)} para sa ${bill.name}.` };
+        settled.push({ monthKey: entry.monthKey, amount: entry.amount });
+      }
+      if (!existingId && !payCurrent && settled.length === 0) return { error: 'Pumili ng buwan na babayaran.' };
+      clean.settledOverdue = sortOverdue(settled);
+      clean.payCurrent = payCurrent;
+    } else {
+      // Tinigil na ang bill: panatilihin kung ano ang naka-record sa lumang bayad.
+      clean.settledOverdue = oldTx?.settledOverdue || [];
+      clean.payCurrent = payCurrent;
+    }
   }
 
   if (!existingId && clean.type === 'debt') {
@@ -1172,7 +1336,15 @@ export function addBill(prev, { name, estimatedAmount, dueDay } = {}) {
   if (amount === null) return { error: AMOUNT_REQUIRED_ERROR };
   const due = parseDueDay(dueDay);
   if (due.error) return { error: due.error };
-  const bill = { id: newId('bill'), name: normName(name), estimatedAmount: amount, dueDay: due.value, isPaid: false };
+  const bill = {
+    id: newId('bill'),
+    name: normName(name),
+    estimatedAmount: amount,
+    dueDay: due.value,
+    isPaid: false,
+    overdue: [],
+    startMonthKey: prev.currentMonthKey || getCurrentMonthKey(),
+  };
   return { state: { ...prev, bills: [...prev.bills, bill] }, bill };
 }
 
@@ -1203,6 +1375,8 @@ export function billRemovalInfo(state, billId) {
     paidCount: paid.length,
     paidTotal: r2(paid.reduce((sum, t) => sum + num(t.amount), 0)),
     paidThisMonth: Boolean(bill?.isPaid),
+    overdueCount: billOverdue(bill).length,
+    overdueTotal: billDueSummary(bill).overdueTotal,
   };
 }
 

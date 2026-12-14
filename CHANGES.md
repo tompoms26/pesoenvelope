@@ -1,3 +1,31 @@
+# PesoEnvelope: Delay (overdue) Bills
+
+## Ano ang bago
+- **Hindi na basta nawawala ang bill na hindi nabayaran.** Sa pagpasok ng bagong buwan, ang bill na UNPAID noong nakaraang buwan ay nagiging **DELAY**. Bawat buwan ay **hiwalay na entry** (hal. Oct ₱1,200, Nov ₱1,200). Hindi pinagsasama sa iisang halaga.
+- Kasama ang mga buwang nalampasan nang hindi nabuksan ang app. Hindi nade-delay ang mga buwan bago naidagdag ang bill (`startMonthKey`). Safety: hanggang 24 na buwan lang ang gagawin kada rollover (laban sa maling orasan ng device). Walang limit sa dami ng naipapatong sa paglipas ng panahon.
+- Ang delay ay **hindi nagre-reserve ng pera** sa Unallocated Pool. Ang pool ay nababawasan lang kapag may aktwal na bayad.
+
+## Pay Now sa bill na may delay
+Nagtatanong ang app (`PayBillChooser`):
+- **Bayaran nang buo**: lahat ng delay + ang kasalukuyang buwan.
+- **Delay muna**: mga delay lang. UNPAID pa rin ang kasalukuyang buwan.
+- Pwede ring pumili ng ilang buwan lang (checkboxes). Pagkatapos, sa Quick Add makikita ang halaga, wallet, ang saklaw ng bayad, at ang bawas sa Unallocated Pool bago i-save.
+- **Ignore** (may confirm) sa bawat delay na buwan kung nabayaran na pala sa labas ng app. Walang pera o transaction na gagalaw.
+- Isang transaction lang kada bayad. Nire-record nito ang `payCurrent` at `settledOverdue` (snapshot), kaya **reversible** ang edit at delete (bumabalik ang delay at ang UNPAID). Ang wallet at pool ay nababawasan ayon sa halaga ng transaction, at may balance guard sa wallet gaya ng dati.
+
+## Saan makikita
+- **Dashboard:** pulang babala na may kabuuang delay at mga bill; ang bawat bill card ay may total (delay + ngayong buwan) at "Delay: Nov 2026". Lumalabas din ang bill na bayad na ngayong buwan pero may delay pa.
+- **Monthly Bills Setup:** "Delay: Oct 2026, Nov 2026 • ₱2,400" sa bawat bill. Ang pag-stop ng bill ay nagbababala rin tungkol sa delay.
+- Toast pagpasok ng bagong buwan na nagsasabi kung ilang bill ang na-delay.
+
+## Logic (src/logic.js)
+`checkMonthlyRollover` (nagbabalik din ng `newOverdue`), `billDueSummary`, `overdueSummary`, `planBillPayment`, `dismissBillOverdue`, `formatMonthKey`, `monthsBefore`; `saveTransaction` at `applyTransactionEffect` ay sumusuporta sa `payCurrent` / `overdueMonths`. Ang mga lumang transaction at bills ay gumagana pa rin (migration, walang schema bump).
+
+## Tests
+`npm test`: **74 tests, 0 fail** (58 dati + 16 bago). Ang tests ay gumagamit na ng **fixed na orasan** (Dec 14, 2026) para hindi sila masira kapag lumipat ang tunay na buwan.
+
+---
+
 # PesoEnvelope: Swipe-to-reveal Edit / Delete
 
 ## Behavior
