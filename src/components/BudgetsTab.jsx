@@ -13,8 +13,6 @@ import {
   PlayCircle,
   PiggyBank,
   AlertTriangle,
-  Pencil,
-  Trash2,
   Check,
   X,
 } from 'lucide-react';
@@ -37,6 +35,8 @@ import {
   MAX_ENVELOPE_NAME,
 } from '../logic';
 import { numericInputProps } from './numericInput';
+import SwipeRow from './SwipeRow';
+import { BillRow, DebtRow } from './SetupRows';
 
 const ICON_MAP = {
   Utensils,
@@ -106,7 +106,11 @@ export default function BudgetsTab({
   onTopUpBuffer,
   onReturnBuffer,
   onAddBill,
+  onUpdateBill,
+  onRemoveBill,
   onAddDebt,
+  onUpdateDebt,
+  onRemoveDebt,
 }) {
   const [selectedWeek, setSelectedWeek] = useState(cycleStatus.phase === 'week2' || cycleStatus.phase === 'ended' ? 2 : 1);
   const [allocError, setAllocError] = useState('');
@@ -129,6 +133,8 @@ export default function BudgetsTab({
   const [newDebtName, setNewDebtName] = useState('');
   const [newDebtTotal, setNewDebtTotal] = useState('');
   const [newDebtMonthly, setNewDebtMonthly] = useState('');
+  const [billError, setBillError] = useState('');
+  const [debtError, setDebtError] = useState('');
 
   // Kapag nagbago ang phase (hal. Week 1 -> Week 2), sundan ang aktibong week
   const lastPhase = useRef(cycleStatus.phase);
@@ -251,22 +257,28 @@ export default function BudgetsTab({
 
   const handleCreateBill = (e) => {
     e.preventDefault();
-    if (!newBillName.trim() || !parseFloat(newBillAmount)) return;
-    onAddBill(
-      newBillName.trim(),
-      parseFloat(newBillAmount),
-      Math.min(31, Math.max(1, parseInt(newBillDue, 10) || 15))
-    );
+    const err = onAddBill({ name: newBillName, estimatedAmount: parseFloat(newBillAmount), dueDay: newBillDue });
+    if (err) {
+      setBillError(err);
+      return;
+    }
+    setBillError('');
     setNewBillName('');
     setNewBillAmount('');
   };
 
   const handleCreateDebt = (e) => {
     e.preventDefault();
-    if (!newDebtName.trim() || !parseFloat(newDebtTotal)) return;
-    const total = parseFloat(newDebtTotal);
-    const monthly = parseFloat(newDebtMonthly) || Math.round(total / 6);
-    onAddDebt(newDebtName.trim(), total, monthly);
+    const err = onAddDebt({
+      name: newDebtName,
+      totalAmount: parseFloat(newDebtTotal),
+      monthlySuggested: parseFloat(newDebtMonthly),
+    });
+    if (err) {
+      setDebtError(err);
+      return;
+    }
+    setDebtError('');
     setNewDebtName('');
     setNewDebtTotal('');
     setNewDebtMonthly('');
@@ -274,7 +286,7 @@ export default function BudgetsTab({
 
   const getWalletName = (id) => wallets.find((w) => w.id === id)?.name || 'Wallet';
 
-  // Pangalan ng envelope: may pencil (rename) at trash (delete, maliban sa Buffer). Gamit din ng Buffer card.
+  // Pangalan ng envelope (may inline rename input). Ang Edit / Delete ay galing sa swipe ng row. Gamit din ng Buffer card.
   const renderName = (env, subText) => (
     <>
       {editingEnvId === env.id ? (
@@ -323,26 +335,6 @@ export default function BudgetsTab({
               <span className="text-[9px] font-extrabold uppercase bg-violet-500/20 text-violet-300 px-1.5 py-0.5 rounded shrink-0">
                 Buffer
               </span>
-            )}
-            <button
-              type="button"
-              onClick={() => startRename(env)}
-              title="Rename envelope"
-              aria-label={`Rename ${env.name}`}
-              className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition shrink-0"
-            >
-              <Pencil className="w-3 h-3" />
-            </button>
-            {!env.isBuffer && (
-              <button
-                type="button"
-                onClick={() => handleDeleteEnvelope(env)}
-                title="Delete envelope"
-                aria-label={`Delete ${env.name}`}
-                className="p-1 rounded-md text-rose-300/70 hover:text-rose-200 hover:bg-rose-500/15 transition shrink-0"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
             )}
           </div>
           <div className="text-[11px] text-slate-400">{subText}</div>
@@ -634,6 +626,10 @@ export default function BudgetsTab({
           </p>
         </div>
 
+        <p className="text-[10px] text-slate-500 px-1">
+          Swipe a row right to rename it, or left to delete it. Buffer can only be renamed.
+        </p>
+
         {regularEnvelopes.map((env) => {
           const IconComponent = ICON_MAP[env.icon] || Utensils;
           const limit = envLimit(env, selectedWeek);
@@ -644,8 +640,18 @@ export default function BudgetsTab({
           const pct = Math.min(100, (spent / (limit || 1)) * 100);
 
           return (
-            <div
+            <SwipeRow
               key={env.id}
+              id={`env-${env.id}`}
+              label={env.name}
+              editLabel={`Rename ${env.name}`}
+              deleteLabel={`Delete ${env.name}`}
+              onEdit={() => startRename(env)}
+              onDelete={() => handleDeleteEnvelope(env)}
+              disabled={editingEnvId === env.id}
+              className="rounded-2xl"
+            >
+            <div
               className={`glass-card p-3.5 rounded-2xl border transition ${
                 isOver ? 'border-rose-400/50 bg-rose-950/20' : 'border-white/10'
               }`}
@@ -718,6 +724,7 @@ export default function BudgetsTab({
                 </div>
               )}
             </div>
+            </SwipeRow>
           );
         })}
 
@@ -727,6 +734,14 @@ export default function BudgetsTab({
             ref={bufferRef}
             className="rounded-2xl p-4 border-2 border-dashed border-violet-400/45 bg-gradient-to-br from-violet-600/25 via-slate-900 to-slate-950 shadow-xl space-y-3"
           >
+            <SwipeRow
+              id={`env-${bufferEnvelope.id}`}
+              label={bufferEnvelope.name}
+              editLabel={`Rename ${bufferEnvelope.name}`}
+              onEdit={() => startRename(bufferEnvelope)}
+              disabled={editingEnvId === bufferEnvelope.id}
+              className="rounded-xl"
+            >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 <div className="p-2 rounded-xl bg-violet-500/25 text-violet-200 shrink-0">
@@ -738,6 +753,7 @@ export default function BudgetsTab({
                 Buffer • Rollover
               </span>
             </div>
+            </SwipeRow>
 
             <div className="flex items-end justify-between gap-3">
               <div>
@@ -866,29 +882,15 @@ export default function BudgetsTab({
             <div className="text-[11px] text-slate-500 px-1">Wala pang bills. Idagdag sa ibaba. Kusa silang babalik tuwing bagong buwan.</div>
           )}
           {bills.map((b) => (
-            <div
-              key={b.id}
-              className="flex items-center justify-between p-2.5 bg-slate-950/60 rounded-xl text-xs border border-white/5"
-            >
-              <div>
-                <span className="font-bold text-white">{b.name}</span>
-                <span className="text-slate-400 ml-2">Due {ordinal(b.dueDay)}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-amber-200">~₱{b.estimatedAmount.toLocaleString()}</span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                    b.isPaid ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-400/20 text-amber-300'
-                  }`}
-                >
-                  {b.isPaid ? 'PAID' : 'UNPAID'}
-                </span>
-              </div>
-            </div>
+            <BillRow key={b.id} bill={b} transactions={transactions} onUpdate={onUpdateBill} onRemove={onRemoveBill} />
           ))}
         </div>
 
-        <form onSubmit={handleCreateBill} className="grid grid-cols-[1fr_76px_54px_auto] gap-1.5 pt-1">
+        <p className="text-[10px] text-slate-500">
+          Swipe right to edit; swipe left to stop a bill (e.g. a finished loan). Past PAID records stay.
+        </p>
+
+        <form noValidate onSubmit={handleCreateBill} className="grid grid-cols-[1fr_76px_54px_auto] gap-1.5 pt-1">
           <input
             type="text"
             placeholder="Bill name"
@@ -920,6 +922,11 @@ export default function BudgetsTab({
             <Plus className="w-4 h-4" />
           </button>
         </form>
+        {billError && (
+          <div role="alert" className="text-[11px] font-bold text-rose-200">
+            {billError}
+          </div>
+        )}
       </div>
 
       {/* ===== DEBTS ===== */}
@@ -930,17 +937,15 @@ export default function BudgetsTab({
 
         <div className="space-y-1.5">
           {debts.map((d) => (
-            <div
-              key={d.id}
-              className="flex items-center justify-between p-2.5 bg-slate-950/60 rounded-xl text-xs border border-white/5"
-            >
-              <span className="font-bold text-white">{d.name}</span>
-              <span className="font-bold text-purple-300">₱{d.remainingAmount.toLocaleString()} left</span>
-            </div>
+            <DebtRow key={d.id} debt={d} transactions={transactions} onUpdate={onUpdateDebt} onRemove={onRemoveDebt} />
           ))}
         </div>
 
-        <form onSubmit={handleCreateDebt} className="grid grid-cols-[1fr_76px_76px_auto] gap-1.5 pt-1">
+        <p className="text-[10px] text-slate-500">
+          Swipe right to edit; swipe left to delete. Recorded payments stay in history.
+        </p>
+
+        <form noValidate onSubmit={handleCreateDebt} className="grid grid-cols-[1fr_76px_76px_auto] gap-1.5 pt-1">
           <input
             type="text"
             placeholder="Hulugan name"
@@ -970,6 +975,11 @@ export default function BudgetsTab({
             <Plus className="w-4 h-4" />
           </button>
         </form>
+        {debtError && (
+          <div role="alert" className="text-[11px] font-bold text-rose-200">
+            {debtError}
+          </div>
+        )}
       </div>
     </div>
   );

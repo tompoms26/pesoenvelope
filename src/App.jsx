@@ -28,6 +28,12 @@ import {
   deleteTransaction,
   topUpBuffer,
   returnBufferToPool,
+  addBill,
+  updateBill,
+  removeBill,
+  addDebt,
+  updateDebt,
+  removeDebt,
   addWallet,
   updateWallet,
   removeWallet,
@@ -269,6 +275,55 @@ export default function App() {
     return null;
   };
 
+  // Monthly Bills at Hulugan. Return: null kapag success, o error message. Ang rules ay nasa logic.js.
+  const handleAddBill = (fields) => {
+    const res = addBill(dataRef.current, fields);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast('Bill added! Kusa itong babalik tuwing bagong buwan.');
+    return null;
+  };
+
+  const handleUpdateBill = (billId, fields) => {
+    const res = updateBill(dataRef.current, billId, fields);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast('Bill updated!');
+    return null;
+  };
+
+  const handleRemoveBill = (billId) => {
+    const res = removeBill(dataRef.current, billId);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast('Bill stopped. Hindi na ito babalik; nananatili ang history.');
+    return null;
+  };
+
+  const handleAddDebt = (fields) => {
+    const res = addDebt(dataRef.current, fields);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast('Hulugan added!');
+    return null;
+  };
+
+  const handleUpdateDebt = (debtId, fields) => {
+    const res = updateDebt(dataRef.current, debtId, fields);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast('Hulugan updated!');
+    return null;
+  };
+
+  const handleRemoveDebt = (debtId, opts) => {
+    const res = removeDebt(dataRef.current, debtId, opts);
+    if (res.error) return res.error;
+    commit(res.state);
+    showToast('Hulugan deleted. Nananatili ang history ng mga bayad.');
+    return null;
+  };
+
   // Cards / Wallets. Return: null kapag success, o error message.
   const handleAddWallet = (fields) => {
     const res = addWallet(dataRef.current, fields);
@@ -469,37 +524,12 @@ export default function App() {
               onDeleteEnvelope={handleDeleteEnvelope}
               onTopUpBuffer={handleTopUpBuffer}
               onReturnBuffer={handleReturnBuffer}
-              onAddBill={(name, estimatedAmount, dueDay) =>
-                commit({
-                  ...dataRef.current,
-                  bills: [
-                    ...dataRef.current.bills,
-                    {
-                      id: 'bill-' + Date.now(),
-                      name,
-                      estimatedAmount,
-                      dueDay,
-                      isPaid: false,
-                    },
-                  ],
-                })
-              }
-              onAddDebt={(name, totalAmount, monthlySuggested) =>
-                commit({
-                  ...dataRef.current,
-                  debts: [
-                    ...dataRef.current.debts,
-                    {
-                      id: 'debt-' + Date.now(),
-                      name,
-                      totalAmount,
-                      remainingAmount: totalAmount,
-                      monthlySuggested,
-                      dueDay: 15,
-                    },
-                  ],
-                })
-              }
+              onAddBill={handleAddBill}
+              onUpdateBill={handleUpdateBill}
+              onRemoveBill={handleRemoveBill}
+              onAddDebt={handleAddDebt}
+              onUpdateDebt={handleUpdateDebt}
+              onRemoveDebt={handleRemoveDebt}
             />
           )}
 

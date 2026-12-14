@@ -725,6 +725,10 @@ export function saveTransaction(prev, payload, existingId = null, ctx = {}) {
     if (bill.isPaid) return { error: 'Bayad na ang bill na ito ngayong buwan.' };
   }
 
+  if (!existingId && clean.type === 'debt') {
+    if (!base.debts.some((d) => d.id === clean.debtId)) return { error: 'Hindi mahanap ang hulugan.' };
+  }
+
   // Gastos mula sa Buffer: hindi pwedeng lumampas sa running balance ng Buffer
   if (clean.type === 'expense') {
     const target = base.envelopes.find((e) => e.id === clean.envelopeId);
@@ -1118,4 +1122,175 @@ export function removeWallet(prev, walletId) {
     };
   }
   return { state: { ...prev, wallets: prev.wallets.filter((w) => w.id !== walletId) }, txCount: info.txCount };
+}
+
+/* ------------------------------------------------------------------ */
+/* Monthly Bills & Debts / Hulugan: add, edit, remove                   */
+/*                                                                      */
+/* Ang pag-remove ay NAGTITIGIL lang ng susunod na auto-spawn / hulugan. */
+/* Hindi ginagalaw ang transactions (PAID history), wallet balances,    */
+/* Unallocated Pool o Buffer: ang history ay laging nananatili.         */
+/* ------------------------------------------------------------------ */
+export const MAX_BILL_NAME = 30;
+export const MAX_DEBT_NAME = 30;
+export const AMOUNT_REQUIRED_ERROR = ZERO_AMOUNT_ERROR;
+const DEFAULT_DUE_DAY = 15;
+
+const normName = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+
+function setupNameError(list, name, { max, what, exceptId = null }) {
+  const clean = normName(name);
+  if (!clean) return `Maglagay ng pangalan ng ${what}.`;
+  if (clean.length > max) return `Hanggang ${max} characters lang ang pangalan ng ${what}.`;
+  const dup = list.find((x) => x.id !== exceptId && normName(x.name).toLowerCase() === clean.toLowerCase());
+  return dup ? `May ${what} na may pangalang "${dup.name}". Pumili ng ibang pangalan.` : null;
+}
+
+/** Due day: blangko = 15 (default). Kung may laman, dapat buong bilang mula 1 hanggang 31. */
+function parseDueDay(v, fallback = DEFAULT_DUE_DAY) {
+  if (v === undefined || v === null || String(v).trim() === '') return { value: fallback };
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 31) return { error: 'Ang due day ay dapat buong bilang mula 1 hanggang 31.' };
+  return { value: n };
+}
+
+const positiveAmount = (v) => {
+  const n = r2(Number(v));
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+export const billNameError = (bills, name, exceptId = null) =>
+  setupNameError(bills, name, { max: MAX_BILL_NAME, what: 'bill', exceptId });
+export const debtNameError = (debts, name, exceptId = null) =>
+  setupNameError(debts, name, { max: MAX_DEBT_NAME, what: 'hulugan', exceptId });
+
+/** Bagong monthly bill. Ito ay kusang babalik (UNPAID) tuwing bagong buwan. */
+export function addBill(prev, { name, estimatedAmount, dueDay } = {}) {
+  const nameErr = billNameError(prev.bills, name);
+  if (nameErr) return { error: nameErr };
+  const amount = positiveAmount(estimatedAmount);
+  if (amount === null) return { error: AMOUNT_REQUIRED_ERROR };
+  const due = parseDueDay(dueDay);
+  if (due.error) return { error: due.error };
+  const bill = { id: newId('bill'), name: normName(name), estimatedAmount: amount, dueDay: due.value, isPaid: false };
+  return { state: { ...prev, bills: [...prev.bills, bill] }, bill };
+}
+
+/**
+ * I-edit ang pangalan, estimated amount at due day. Hindi nagagalaw ang PAID status ngayong buwan at ang
+ * mga nakaraang bayad (transactions). Ang duplicate check ay para lang kapag PINALITAN ang pangalan.
+ */
+export function updateBill(prev, billId, { name, estimatedAmount, dueDay } = {}) {
+  const bill = prev.bills.find((b) => b.id === billId);
+  if (!bill) return { error: 'Hindi mahanap ang bill.' };
+  const changed = normName(name).toLowerCase() !== normName(bill.name).toLowerCase();
+  const nameErr = changed ? billNameError(prev.bills, name, billId) : billNameError([], name, billId);
+  if (nameErr) return { error: nameErr };
+  const amount = positiveAmount(estimatedAmount);
+  if (amount === null) return { error: AMOUNT_REQUIRED_ERROR };
+  const due = parseDueDay(dueDay, bill.dueDay);
+  if (due.error) return { error: due.error };
+  const next = { ...bill, name: normName(name), estimatedAmount: amount, dueDay: due.value };
+  return { state: { ...prev, bills: prev.bills.map((b) => (b.id === billId ? next : b)) } };
+}
+
+/** Ilang bayad na ang naka-record para sa bill na ito, at bayad na ba ngayong buwan. */
+export function billRemovalInfo(state, billId) {
+  const bill = state.bills.find((b) => b.id === billId) || null;
+  const paid = state.transactions.filter((t) => t.type === 'bill' && t.billId === billId);
+  return {
+    bill,
+    paidCount: paid.length,
+    paidTotal: r2(paid.reduce((sum, t) => sum + num(t.amount), 0)),
+    paidThisMonth: Boolean(bill?.isPaid),
+  };
+}
+
+/**
+ * Itigil ang bill: hindi na ito babalik tuwing bagong buwan. WALANG ginagalaw sa transactions, wallets,
+ * pool o Buffer, kaya ang PAID history ay nananatili (pwede pa ring i-edit / i-delete ang lumang bayad).
+ */
+export function removeBill(prev, billId) {
+  const info = billRemovalInfo(prev, billId);
+  if (!info.bill) return { error: 'Hindi mahanap ang bill.' };
+  return { state: { ...prev, bills: prev.bills.filter((b) => b.id !== billId) }, info };
+}
+
+/** Kabuuang nabayad na sa isang hulugan (galing sa transactions, hindi sa naka-save na remaining). */
+export function debtPaymentSummary(transactions, debtId) {
+  const paid = transactions.filter((t) => t.type === 'debt' && t.debtId === debtId);
+  return { count: paid.length, total: r2(paid.reduce((sum, t) => sum + num(t.amount), 0)) };
+}
+
+const monthlyOrDefault = (monthly, total) => positiveAmount(monthly) ?? Math.max(0.01, r2(total / 6));
+
+/** Bagong hulugan. Kapag blangko ang hulog kada buwan, 1/6 ng total ang gagamitin. */
+export function addDebt(prev, { name, totalAmount, monthlySuggested, dueDay } = {}) {
+  const nameErr = debtNameError(prev.debts, name);
+  if (nameErr) return { error: nameErr };
+  const total = positiveAmount(totalAmount);
+  if (total === null) return { error: AMOUNT_REQUIRED_ERROR };
+  const due = parseDueDay(dueDay);
+  if (due.error) return { error: due.error };
+  const debt = {
+    id: newId('debt'),
+    name: normName(name),
+    totalAmount: total,
+    remainingAmount: total,
+    monthlySuggested: monthlyOrDefault(monthlySuggested, total),
+    dueDay: due.value,
+  };
+  return { state: { ...prev, debts: [...prev.debts, debt] }, debt };
+}
+
+/**
+ * I-edit ang pangalan, total at hulog kada buwan. Ang natitirang balanse ay kinukuwenta ulit mula sa mga
+ * bayad na naka-record: remaining = total - nabayad. GUARD: ang bagong total ay hindi pwedeng mas mababa
+ * sa nabayad na, para hindi mag-iba ang kuwenta ng mga lumang transaction.
+ */
+export function updateDebt(prev, debtId, { name, totalAmount, monthlySuggested } = {}) {
+  const debt = prev.debts.find((d) => d.id === debtId);
+  if (!debt) return { error: 'Hindi mahanap ang hulugan.' };
+  const changed = normName(name).toLowerCase() !== normName(debt.name).toLowerCase();
+  const nameErr = changed ? debtNameError(prev.debts, name, debtId) : debtNameError([], name, debtId);
+  if (nameErr) return { error: nameErr };
+  const total = positiveAmount(totalAmount);
+  if (total === null) return { error: AMOUNT_REQUIRED_ERROR };
+  const paid = debtPaymentSummary(prev.transactions, debtId);
+  if (total + EPS < paid.total) {
+    return {
+      error: `Hindi pwedeng mas mababa ang total kaysa sa ₱${fmt(paid.total)} na nabayad na (${paid.count} bayad). I-delete muna ang mga bayad kung may mali.`,
+    };
+  }
+  const next = {
+    ...debt,
+    name: normName(name),
+    totalAmount: total,
+    remainingAmount: Math.max(0, r2(total - paid.total)),
+    monthlySuggested: monthlyOrDefault(monthlySuggested, total),
+  };
+  return { state: { ...prev, debts: prev.debts.map((d) => (d.id === debtId ? next : d)) } };
+}
+
+export function debtRemovalInfo(state, debtId) {
+  const debt = state.debts.find((d) => d.id === debtId) || null;
+  const paid = debtPaymentSummary(state.transactions, debtId);
+  return { debt, paymentCount: paid.count, paidTotal: paid.total, remaining: r2(num(debt?.remainingAmount)) };
+}
+
+/**
+ * I-delete ang hulugan. GUARD: kapag may bayad nang naka-record, kailangan ng `acknowledgeHistory: true`
+ * (kumpirmasyon ng user). Ang mga bayad (transactions), wallet balances at pool ay HINDI ginagalaw.
+ */
+export function removeDebt(prev, debtId, { acknowledgeHistory = false } = {}) {
+  const info = debtRemovalInfo(prev, debtId);
+  if (!info.debt) return { error: 'Hindi mahanap ang hulugan.' };
+  if (info.paymentCount > 0 && !acknowledgeHistory) {
+    return {
+      code: 'HAS_PAYMENTS',
+      info,
+      error: `May ${info.paymentCount} bayad (₱${fmt(info.paidTotal)}) nang naka-record sa hulugan na ito. Kumpirmahin muna bago i-delete.`,
+    };
+  }
+  return { state: { ...prev, debts: prev.debts.filter((d) => d.id !== debtId) }, info };
 }

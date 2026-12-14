@@ -1,3 +1,26 @@
+# PesoEnvelope: Swipe-to-reveal Edit / Delete
+
+## Behavior
+- **Swipe RIGHT** on a row reveals a circular **Edit** button on the left. **Swipe LEFT** reveals a circular **Delete** button on the right. The row slides (it is not resized), so its label stays readable.
+- Works with **touch** and with **mouse / pen drag** on desktop (Pointer Events, one code path). Vertical gestures still scroll the page; dragging inside an amount input does not swipe.
+- **Only one row is open at a time.** Swiping another row, tapping outside, tapping the open row, or pressing Escape snaps it back. Keyboard: focus a row, then Arrow Right (edit) / Arrow Left (delete) / Escape.
+
+## Where it applies
+1. **Envelopes:** swipe right = rename (same validation: blank, case-insensitive duplicate, max 30). Swipe left = delete (same confirm, Unallocated Pool refund and locked-week rules). **Buffer**: swipe right = rename only. It has no delete action, stays pinned at the bottom and keeps its rollover balance. The old inline pencil/trash icons were removed (swipe replaces them).
+2. **Monthly Bills:** swipe right = edit name, estimated amount, due day. Swipe left = **stop** the bill. It never auto-spawns again; PAID history, wallets, pool and Buffer are untouched, and old payments can still be edited or deleted.
+3. **Debts / Hulugan:** swipe right = edit name, total, monthly hulog (remaining is recomputed as total - paid; the total cannot go below what is already paid). Swipe left = delete; if payments exist it warns and requires confirmation. Payments stay in history and balances do not change.
+
+## Logic (src/logic.js, src/swipe.js)
+`addBill / updateBill / removeBill / billRemovalInfo`, `addDebt / updateDebt / removeDebt / debtRemovalInfo / debtPaymentSummary` (validation, duplicate names, due day 1-31, zero guard). `removeDebt` returns `code: 'HAS_PAYMENTS'` unless `acknowledgeHistory: true`. New debt payments to a deleted/unknown debt are now rejected. Gesture math and the one-open-row store are pure functions in `src/swipe.js`.
+
+## Fixes found while testing
+- The Day input's `max="31"` made the browser silently block submit before our validation message could show. The Add/Edit bill and hulugan forms now use `noValidate`.
+
+## Tests
+`npm test`: **58 tests, 0 fail** (41 existing + 17 new: bills, debts, envelope swipe rules, gesture math, open-row store).
+
+---
+
 # PesoEnvelope: Walang Savings, Buffer rollover fund, setable na cards
 
 ## Mga pagbabago

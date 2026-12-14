@@ -73,3 +73,6 @@
 - **Walang Total Savings / savings logic** (Home, Wallets, Quick Add). Cash flow na lang para sa gastusin, bills, hulugan at envelopes. Ang mga lumang savings entry sa history ay nananatili (delete-only).
 - **Buffer = iisang rollover fund:** running `balance` na hindi nagre-reset kada linggo o cycle. Pinopondohan sa **Top up** mula sa Unallocated Pool (hindi pwedeng lumampas sa available na pool). Kusa nitong sinasalo ang overspend ng ibang envelopes, at bumababa ang balance kapag may nasalo o nagastos. Laging pinakababa ng listahan at protektado sa delete. May compact na Buffer pill sa tabi ng `Natirang Budget`.
 - **Cards / Wallets:** isang starter card (Cash on Hand) lang. Idagdag ang mga aktwal mong ginagamit, i-edit (pangalan, uri, last 4) o i-remove. Hindi pwedeng i-remove ang card na may balance o ang huling card; may warning kapag may history pa.
+
+## Swipe rows
+Swipe a row right to edit, left to delete (envelopes, monthly bills, hulugan). Works by touch and by mouse drag. Buffer can only be renamed. Removing a bill or hulugan never changes past transactions or wallet balances.

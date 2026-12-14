@@ -26,3 +26,25 @@ input[type='number'] {
   -moz-appearance: textfield;
   appearance: textfield;
 }
+
+/* ---------- Swipe-to-reveal rows (Edit sa kaliwa, Delete sa kanan) ---------- */
+.swipe-row { position: relative; overflow: hidden; outline: none; }
+.swipe-row:focus-visible { box-shadow: 0 0 0 2px rgba(103, 232, 249, 0.6); }
+.swipe-content { position: relative; touch-action: pan-y; }
+.swipe-content.is-dragging { user-select: none; -webkit-user-select: none; cursor: grabbing; }
+.swipe-anim { transition: transform 180ms ease; }
+@media (prefers-reduced-motion: reduce) { .swipe-anim { transition: none; } }
+.swipe-layer { position: absolute; top: 0; bottom: 0; overflow: hidden; }
+.swipe-layer-left { left: 0; }
+.swipe-layer-right { right: 0; }
+.swipe-slot { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; }
+.swipe-layer-left .swipe-slot { left: 0; }
+.swipe-layer-right .swipe-slot { right: 0; }
+.swipe-action {
+  width: 44px; height: 44px; border-radius: 9999px; border: 0; cursor: pointer;
+  display: grid; place-items: center; transition: transform 120ms ease, filter 120ms ease;
+}
+.swipe-action:active { transform: scale(0.92); }
+.swipe-action:hover { filter: brightness(1.1); }
+.swipe-action-edit { background: #22d3ee; color: #04222b; box-shadow: 0 0 14px rgba(34, 211, 238, 0.45); }
+.swipe-action-delete { background: #f43f5e; color: #fff; box-shadow: 0 0 14px rgba(244, 63, 94, 0.45); }

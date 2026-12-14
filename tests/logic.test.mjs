@@ -33,7 +33,29 @@ import {
   removeWallet,
   walletRemovalInfo,
   walletNameError,
+  addBill,
+  updateBill,
+  removeBill,
+  billRemovalInfo,
+  addDebt,
+  updateDebt,
+  removeDebt,
+  debtRemovalInfo,
+  debtPaymentSummary,
+  checkMonthlyRollover,
+  MAX_BILL_NAME,
 } from '../src/logic.js';
+import {
+  SWIPE_ACTION_WIDTH,
+  swipeIntent,
+  clampSwipeOffset,
+  snapSwipeOffset,
+  swipeSide,
+  getOpenSwipeId,
+  setOpenSwipeId,
+  closeSwipe,
+  subscribeOpenSwipe,
+} from '../src/swipe.js';
 import { INITIAL_DATA } from '../src/initialData.js';
 import { readFileSync } from 'node:fs';
 
@@ -587,4 +609,289 @@ test('Remove card: guard kapag may balance, huling card; warning info kapag may 
   const one = { ...fresh(), wallets: [TEST_WALLETS[0]] };
   assert.match(removeWallet(one, 'w-gotyme').error, /kahit isang card/);
   assert.equal(walletNameError(st.wallets, 'New'), null);
+});
+
+/* ================= Monthly Bills Setup: add / edit / stop ================= */
+const snapshot = (st) => JSON.stringify({ w: st.wallets, p: st.unallocatedPool, t: st.transactions, e: st.envelopes });
+
+test('addBill: validation, normalized name, default due day', () => {
+  const st = fresh();
+  assert.match(addBill(st, { name: '  ', estimatedAmount: 100 }).error, /pangalan ng bill/);
+  assert.match(addBill(st, { name: 'x'.repeat(MAX_BILL_NAME + 1), estimatedAmount: 100 }).error, /Hanggang 30/);
+  assert.equal(addBill(st, { name: 'Meralco', estimatedAmount: 0 }).error, ZERO_AMOUNT_ERROR);
+  assert.equal(addBill(st, { name: 'Meralco', estimatedAmount: -5 }).error, ZERO_AMOUNT_ERROR);
+  assert.equal(addBill(st, { name: 'Meralco', estimatedAmount: 'abc' }).error, ZERO_AMOUNT_ERROR);
+  assert.match(addBill(st, { name: 'Meralco', estimatedAmount: 100, dueDay: 0 }).error, /due day/);
+  assert.match(addBill(st, { name: 'Meralco', estimatedAmount: 100, dueDay: 32 }).error, /due day/);
+  assert.match(addBill(st, { name: 'Meralco', estimatedAmount: 100, dueDay: 1.5 }).error, /due day/);
+  const ok = addBill(st, { name: '  Motor   Loan ', estimatedAmount: '2500.456', dueDay: '' });
+  assert.ok(!ok.error);
+  assert.equal(ok.bill.name, 'Motor Loan');
+  assert.equal(ok.bill.estimatedAmount, 2500.46);
+  assert.equal(ok.bill.dueDay, 15);
+  assert.equal(ok.bill.isPaid, false);
+  assert.match(addBill(ok.state, { name: 'motor loan', estimatedAmount: 1 }).error, /May bill na may pangalang/);
+});
+
+test('updateBill: edit name / amount / due day; keeps id, PAID status and history', () => {
+  let st = withBalance(fresh({ bills: [{ id: 'b1', name: 'Motor Loan', estimatedAmount: 2500, dueDay: 10, isPaid: false }, { id: 'b2', name: 'Wifi', estimatedAmount: 1200, dueDay: 5, isPaid: false }] }), 'w-gcash', 10000);
+  st = saveTransaction(st, { type: 'bill', billId: 'b1', amount: 2500, walletId: 'w-gcash', title: 'Motor Loan' }).state;
+  assert.equal(st.bills[0].isPaid, true);
+  const res = updateBill(st, 'b1', { name: 'Motorcycle Loan', estimatedAmount: 2600, dueDay: 12 });
+  assert.ok(!res.error);
+  const b = res.state.bills.find((x) => x.id === 'b1');
+  assert.deepEqual([b.id, b.name, b.estimatedAmount, b.dueDay, b.isPaid], ['b1', 'Motorcycle Loan', 2600, 12, true]);
+  // walang ginalaw sa pera / history
+  assert.equal(snapshot(res.state), snapshot(st));
+  // validation
+  assert.match(updateBill(st, 'b1', { name: ' ', estimatedAmount: 1, dueDay: 1 }).error, /pangalan/);
+  assert.match(updateBill(st, 'b1', { name: 'WIFI', estimatedAmount: 1, dueDay: 1 }).error, /May bill na may pangalang/);
+  assert.equal(updateBill(st, 'b1', { name: 'Motor Loan', estimatedAmount: 0, dueDay: 1 }).error, ZERO_AMOUNT_ERROR);
+  assert.match(updateBill(st, 'b1', { name: 'Motor Loan', estimatedAmount: 5, dueDay: 40 }).error, /due day/);
+  assert.match(updateBill(st, 'nope', { name: 'X', estimatedAmount: 1, dueDay: 1 }).error, /Hindi mahanap/);
+  // palit lang ng letra / parehong pangalan ay ok
+  assert.ok(!updateBill(st, 'b1', { name: 'MOTOR LOAN', estimatedAmount: 2500, dueDay: 10 }).error);
+});
+
+test('updateBill: hindi hinaharang ng dati nang duplicate kung hindi pinalitan ang pangalan', () => {
+  const st = fresh({ bills: [{ id: 'a', name: 'Rent', estimatedAmount: 1, dueDay: 1, isPaid: false }, { id: 'b', name: 'rent', estimatedAmount: 1, dueDay: 2, isPaid: false }] });
+  assert.ok(!updateBill(st, 'a', { name: 'Rent', estimatedAmount: 500, dueDay: 1 }).error);
+});
+
+test('removeBill: humihinto ang auto-spawn, hindi nagagalaw ang PAID history, wallets, pool', () => {
+  let st = withBalance(fresh({ currentMonthKey: '2026-12', bills: [{ id: 'b1', name: 'Motor Loan', estimatedAmount: 2500, dueDay: 10, isPaid: false }, { id: 'b2', name: 'Wifi', estimatedAmount: 1200, dueDay: 5, isPaid: false }] }), 'w-gotyme', 0);
+  st = saveTransaction(st, { type: 'income', amount: 10000, title: 'Sahod', walletId: 'w-gotyme' }).state;
+  st = saveTransaction(st, { type: 'bill', billId: 'b1', amount: 2500, walletId: 'w-gotyme', title: 'Motor Loan' }).state;
+  const before = snapshot(st);
+  const info = billRemovalInfo(st, 'b1');
+  assert.deepEqual([info.paidCount, info.paidTotal, info.paidThisMonth], [1, 2500, true]);
+  const res = removeBill(st, 'b1');
+  assert.ok(!res.error);
+  assert.deepEqual(res.state.bills.map((b) => b.id), ['b2']);
+  assert.equal(snapshot(res.state), before); // wallets, pool, envelopes, transactions: pareho
+  assert.equal(res.state.transactions.filter((t) => t.type === 'bill').length, 1);
+  // bagong buwan: ang tinigil na bill ay hindi na bumabalik; ang iba ay bumabalik UNPAID
+  const paidWifi = saveTransaction(res.state, { type: 'bill', billId: 'b2', amount: 1200, walletId: 'w-gotyme', title: 'Wifi' }).state;
+  const next = checkMonthlyRollover(paidWifi, '2027-01');
+  assert.equal(next.rolledOver, true);
+  assert.deepEqual(next.state.bills.map((b) => [b.id, b.isPaid]), [['b2', false]]);
+  assert.equal(next.state.transactions.length, paidWifi.transactions.length); // PAID history nananatili
+  assert.equal(bal(next.state, 'w-gotyme'), bal(paidWifi, 'w-gotyme'));
+  assert.equal(next.state.unallocatedPool, paidWifi.unallocatedPool);
+  assert.deepEqual(migrateState(next.state).bills, next.state.bills); // ligtas sa reload / Firestore
+  assert.ok(removeBill(st, 'nope').error);
+});
+
+test('Tinigil na bill: ang lumang bayad ay pwede pa ring i-edit at i-delete nang tama; hindi na mababayaran', () => {
+  let st = withBalance(fresh({ currentMonthKey: '2026-12', bills: [{ id: 'b1', name: 'Motor Loan', estimatedAmount: 2500, dueDay: 10, isPaid: false }] }), 'w-gotyme', 0);
+  st = saveTransaction(st, { type: 'income', amount: 10000, title: 'Sahod', walletId: 'w-gotyme' }).state;
+  st = saveTransaction(st, { type: 'bill', billId: 'b1', amount: 2500, walletId: 'w-gotyme', title: 'Motor Loan' }).state;
+  st = removeBill(st, 'b1').state;
+  const tx = st.transactions.find((t) => t.type === 'bill');
+  // hindi na pwedeng magbayad ng bagong bill na wala na
+  assert.match(saveTransaction(st, { type: 'bill', billId: 'b1', amount: 100, walletId: 'w-gotyme', title: 'x' }).error, /Hindi mahanap ang bill/);
+  // edit ng lumang bayad: 2500 -> 2000 (bumabalik ang 500 sa wallet at pool)
+  const poolBefore = st.unallocatedPool;
+  const edited = saveTransaction(st, { ...tx, amount: 2000 }, tx.id);
+  assert.ok(!edited.error);
+  assert.equal(bal(edited.state, 'w-gotyme'), 10000 - 2000);
+  assert.equal(edited.state.unallocatedPool, poolBefore + 500);
+  assert.equal(edited.state.bills.length, 0);
+  // delete ng lumang bayad: buong ibinabalik, walang crash
+  const del = deleteTransaction(edited.state, tx.id);
+  assert.ok(!del.error);
+  assert.equal(bal(del.state, 'w-gotyme'), 10000);
+  assert.equal(del.state.unallocatedPool, 10000);
+});
+
+test('Pag-remove ng bill na hindi pa bayad: walang epekto sa pera at transactions', () => {
+  const st = withBalance(fresh({ bills: [{ id: 'b1', name: 'Gym', estimatedAmount: 500, dueDay: 1, isPaid: false }] }), 'w-cash', 700);
+  const res = removeBill(st, 'b1');
+  assert.deepEqual(res.info, { bill: st.bills[0], paidCount: 0, paidTotal: 0, paidThisMonth: false });
+  assert.equal(snapshot(res.state), snapshot(st));
+});
+
+/* ================= Debts / Hulugan Setup: add / edit / delete ================= */
+const debtFixture = () => {
+  let st = withBalance(fresh({ debts: [] }), 'w-gotyme', 0);
+  st = saveTransaction(st, { type: 'income', amount: 20000, title: 'Sahod', walletId: 'w-gotyme' }).state;
+  st = addDebt(st, { name: 'Phone', totalAmount: 6000, monthlySuggested: '' }).state;
+  return st;
+};
+
+test('addDebt: validation at default na hulog = 1/6 ng total', () => {
+  const st = fresh();
+  assert.match(addDebt(st, { name: ' ', totalAmount: 100 }).error, /pangalan ng hulugan/);
+  assert.equal(addDebt(st, { name: 'Phone', totalAmount: 0 }).error, ZERO_AMOUNT_ERROR);
+  assert.equal(addDebt(st, { name: 'Phone', totalAmount: -1 }).error, ZERO_AMOUNT_ERROR);
+  const ok = addDebt(st, { name: ' Phone ', totalAmount: '6000' });
+  assert.deepEqual([ok.debt.name, ok.debt.totalAmount, ok.debt.remainingAmount, ok.debt.monthlySuggested], ['Phone', 6000, 6000, 1000]);
+  assert.match(addDebt(ok.state, { name: 'PHONE', totalAmount: 5 }).error, /May hulugan na may pangalang/);
+  assert.equal(addDebt(st, { name: 'Phone', totalAmount: 6000, monthlySuggested: 750 }).debt.monthlySuggested, 750);
+});
+
+test('updateDebt (walang bayad pa): bagong total = bagong remaining', () => {
+  const st = debtFixture();
+  const id = st.debts[0].id;
+  const res = updateDebt(st, id, { name: 'Phone Loan', totalAmount: 9000, monthlySuggested: 1500 });
+  assert.ok(!res.error);
+  const d = res.state.debts[0];
+  assert.deepEqual([d.name, d.totalAmount, d.remainingAmount, d.monthlySuggested], ['Phone Loan', 9000, 9000, 1500]);
+  assert.equal(snapshot(res.state), snapshot(st));
+  assert.equal(updateDebt(st, id, { name: 'Phone', totalAmount: 0, monthlySuggested: 1 }).error, ZERO_AMOUNT_ERROR);
+  assert.match(updateDebt(st, id, { name: '', totalAmount: 10, monthlySuggested: 1 }).error, /pangalan/);
+});
+
+test('updateDebt (may bayad na): remaining = total - nabayad; bawal ang total na mas mababa sa nabayad', () => {
+  let st = debtFixture();
+  const id = st.debts[0].id;
+  st = saveTransaction(st, { type: 'debt', debtId: id, amount: 1000, walletId: 'w-gotyme', title: 'Phone' }).state;
+  st = saveTransaction(st, { type: 'debt', debtId: id, amount: 500, walletId: 'w-gotyme', title: 'Phone' }).state;
+  assert.deepEqual(debtPaymentSummary(st.transactions, id), { count: 2, total: 1500 });
+  assert.equal(st.debts[0].remainingAmount, 4500);
+  const up = updateDebt(st, id, { name: 'Phone', totalAmount: 8000, monthlySuggested: 1000 });
+  assert.equal(up.state.debts[0].remainingAmount, 6500); // 8000 - 1500
+  const tooLow = updateDebt(st, id, { name: 'Phone', totalAmount: 1400, monthlySuggested: 100 });
+  assert.match(tooLow.error, /₱1,500 na nabayad na/);
+  assert.equal(tooLow.state, undefined);
+  const exact = updateDebt(st, id, { name: 'Phone', totalAmount: 1500, monthlySuggested: 100 });
+  assert.equal(exact.state.debts[0].remainingAmount, 0);
+  // history at pera: hindi ginagalaw
+  assert.equal(snapshot(up.state), snapshot(st));
+  // ang susunod na bayad ay tama ang kuwenta sa bagong total
+  const pay = saveTransaction(up.state, { type: 'debt', debtId: id, amount: 500, walletId: 'w-gotyme', title: 'Phone' }).state;
+  assert.equal(pay.debts[0].remainingAmount, 6000);
+  assert.ok(!updateDebt(st, id, { name: 'Phone', totalAmount: 6000, monthlySuggested: 1000 }).error);
+});
+
+test('removeDebt: walang bayad = diretso; may bayad = kailangan ng kumpirmasyon (guard)', () => {
+  const st = debtFixture();
+  const id = st.debts[0].id;
+  const clean = removeDebt(st, id);
+  assert.ok(!clean.error);
+  assert.equal(clean.state.debts.length, 0);
+
+  const paid = saveTransaction(st, { type: 'debt', debtId: id, amount: 1000, walletId: 'w-gotyme', title: 'Phone' }).state;
+  const blocked = removeDebt(paid, id);
+  assert.equal(blocked.code, 'HAS_PAYMENTS');
+  assert.equal(blocked.state, undefined);
+  assert.match(blocked.error, /May 1 bayad \(₱1,000\)/);
+  assert.deepEqual(debtRemovalInfo(paid, id), { debt: paid.debts[0], paymentCount: 1, paidTotal: 1000, remaining: 5000 });
+  assert.equal(paid.debts.length, 1); // walang nagbago
+  assert.ok(removeDebt(paid, 'nope').error);
+});
+
+test('removeDebt na may bayad (kinumpirma): nananatili ang history, wallets at pool; pwede pa ring i-delete ang lumang bayad', () => {
+  let st = debtFixture();
+  const id = st.debts[0].id;
+  st = saveTransaction(st, { type: 'debt', debtId: id, amount: 1000, walletId: 'w-gotyme', title: 'Phone' }).state;
+  const before = snapshot(st);
+  const res = removeDebt(st, id, { acknowledgeHistory: true });
+  assert.ok(!res.error);
+  assert.equal(res.state.debts.length, 0);
+  assert.equal(snapshot(res.state), before); // transactions, wallets, pool: pareho
+  assert.equal(res.state.transactions.filter((t) => t.type === 'debt').length, 1);
+  // hindi na pwedeng magbayad sa nabura na hulugan
+  assert.match(saveTransaction(res.state, { type: 'debt', debtId: id, amount: 100, walletId: 'w-gotyme', title: 'x' }).error, /Hindi mahanap ang hulugan/);
+  // lumang bayad: edit at delete ay gumagana, tama ang wallet at pool
+  const tx = res.state.transactions.find((t) => t.type === 'debt');
+  const edited = saveTransaction(res.state, { ...tx, amount: 800 }, tx.id);
+  assert.ok(!edited.error);
+  assert.equal(bal(edited.state, 'w-gotyme'), 20000 - 800);
+  const del = deleteTransaction(edited.state, tx.id);
+  assert.ok(!del.error);
+  assert.equal(bal(del.state, 'w-gotyme'), 20000);
+  assert.equal(del.state.unallocatedPool, 20000);
+  assert.deepEqual(migrateState(res.state).debts, res.state.debts);
+});
+
+/* ================= Envelopes: swipe-edit / swipe-delete rules ================= */
+test('Swipe-edit (rename) ng envelope: parehong validation; Buffer ay pwede lang i-rename', () => {
+  const st = funded();
+  assert.match(renameEnvelope(st, 'env-food', '   ').error, /Maglagay ng pangalan/);
+  assert.match(renameEnvelope(st, 'env-food', 'BAON / TRANSPO').error, /May envelope na may pangalang/);
+  assert.match(renameEnvelope(st, 'env-food', 'y'.repeat(31)).error, /Hanggang 30/);
+  const named = renameEnvelope(st, 'env-food', 'Pamalengke');
+  assert.equal(env(named.state, 'env-food').name, 'Pamalengke');
+  assert.deepEqual(env(named.state, 'env-food').limits, env(st, 'env-food').limits);
+  const buf = renameEnvelope(named.state, 'env-buffer', 'Emergency Fund');
+  assert.equal(bufOf(buf.state).isBuffer, true);
+  assert.equal(bufOf(buf.state).balance, 500);
+  assert.equal(buf.state.envelopes.at(-1).id, 'env-buffer');
+});
+
+test('Swipe-delete ng envelope: Buffer ay hindi ma-delete; refund rules at rollover ng Buffer ay buo', () => {
+  let st = funded(); // food wk1 1500 / wk2 1000, buffer 500
+  assert.match(deleteEnvelope(st, 'env-buffer', idle).error, /Buffer/);
+  assert.equal(bufOf(st).balance, 500);
+  const res = deleteEnvelope(st, 'env-food', idle);
+  assert.equal(res.refund, 2500);
+  assert.equal(res.state.unallocatedPool, st.unallocatedPool + 2500);
+  assert.equal(bufOf(res.state).balance, 500); // rollover fund: hindi nagagalaw
+  assert.equal(res.state.envelopes.at(-1).id, 'env-buffer'); // pinned sa ibaba
+  // naka-lock na week ay hindi ibinabalik sa pool
+  const locked = { ...st, cycle: { id: 'c1', startDate: '2026-12-01' } };
+  const week2 = getCycleStatus(locked.cycle, '2026-12-09');
+  assert.equal(deleteEnvelope(locked, 'env-food', week2).refund, 1000);
+  // hindi nire-reset ng Start Week 1
+  const next = startCycle(res.state, '2026-12-16', '2026-12-16').state;
+  assert.equal(bufOf(next).balance, 500);
+});
+
+/* ================= Swipe gesture math ================= */
+test('swipeIntent: pahalang vs patayo (pantay = patayo para hindi maagaw ang scroll)', () => {
+  assert.equal(swipeIntent(3, 2), null);
+  assert.equal(swipeIntent(20, 4), 'horizontal');
+  assert.equal(swipeIntent(-20, 4), 'horizontal');
+  assert.equal(swipeIntent(4, 20), 'vertical');
+  assert.equal(swipeIntent(10, 10), 'vertical');
+});
+
+test('clampSwipeOffset: pakanan = Edit, pakaliwa = Delete; walang action = hindi gumagalaw', () => {
+  const W = SWIPE_ACTION_WIDTH;
+  const both = { canEdit: true, canDelete: true };
+  assert.equal(clampSwipeOffset(500, both), W);
+  assert.equal(clampSwipeOffset(-500, both), -W);
+  assert.equal(clampSwipeOffset(30, both), 30);
+  // Buffer: Edit lang (walang Delete)
+  const editOnly = { canEdit: true, canDelete: false };
+  assert.equal(clampSwipeOffset(-80, editOnly), 0);
+  assert.equal(clampSwipeOffset(80, editOnly), W);
+  assert.equal(clampSwipeOffset(50, { canEdit: false, canDelete: true }), 0);
+  assert.equal(clampSwipeOffset(50, {}), 0);
+  assert.equal(clampSwipeOffset(NaN, both), 0);
+});
+
+test('snapSwipeOffset: bumubukas lang kapag lagpas sa 40% ng lapad; kung hindi, bumabalik', () => {
+  const W = SWIPE_ACTION_WIDTH;
+  const both = { canEdit: true, canDelete: true };
+  assert.equal(snapSwipeOffset(W * 0.39, both), 0);
+  assert.equal(snapSwipeOffset(W * 0.4, both), W);
+  assert.equal(snapSwipeOffset(W * 3, both), W);
+  assert.equal(snapSwipeOffset(-W * 0.39, both), 0);
+  assert.equal(snapSwipeOffset(-W * 0.41, both), -W);
+  assert.equal(snapSwipeOffset(-W, { canEdit: true, canDelete: false }), 0); // Buffer: hindi pwedeng bumukas pakaliwa
+  assert.equal(swipeSide(W), 'edit');
+  assert.equal(swipeSide(-W), 'delete');
+  assert.equal(swipeSide(0), null);
+});
+
+test('Open-row store: isang row lang ang bukas; may notification at ligtas na pag-close', () => {
+  setOpenSwipeId(null);
+  let notified = 0;
+  const off = subscribeOpenSwipe(() => notified++);
+  setOpenSwipeId('a');
+  assert.equal(getOpenSwipeId(), 'a');
+  setOpenSwipeId('b'); // pagbukas ng iba = awtomatikong sara ang 'a'
+  assert.equal(getOpenSwipeId(), 'b');
+  closeSwipe('a'); // hindi ang bukas: walang epekto
+  assert.equal(getOpenSwipeId(), 'b');
+  closeSwipe('b');
+  assert.equal(getOpenSwipeId(), null);
+  setOpenSwipeId(null); // walang pagbabago = walang notification
+  assert.equal(notified, 3);
+  off();
+  setOpenSwipeId('c');
+  assert.equal(notified, 3);
+  setOpenSwipeId(null);
 });
