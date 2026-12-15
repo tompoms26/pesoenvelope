@@ -1,3 +1,21 @@
+# PesoEnvelope: Ayos sa Start Week 1 (nawawalang allocation)
+
+## Ang bug
+Kapag pinindot ang **Start Week 1 nang ikalawang beses** habang tumatakbo na ang cycle, binubura nito ang lahat ng targets sa envelopes **pero hindi ibinabalik ang pera sa Unallocated Pool**. Ang inilaan mo ay nawawala sa budget (nasa wallet pa rin ang pera, pero wala na sa pool o envelopes). Ang confirm message ay nagsasabi pa na "Mananatili ang Unallocated Pool." Ang unang pindot (cycle pa lang na "not started") ay tama: pinapanatili nito ang targets na inilaan bago mag-Start.
+
+## Ang ayos (src/logic.js, src/App.jsx)
+- **Ulit na pindot sa parehong petsa** habang tumatakbo ang cycle = walang binabago (may toast na "Naka-start na ang cycle sa petsang iyon").
+- **Restart sa ibang petsa habang tumatakbo pa ang cycle:** ang **hindi pa nagagastos** na targets (limit - spent) ay **ibinabalik sa Unallocated Pool** bago mag-reset. Ang nagastos na at ang naka-lock na week ay hindi ibinabalik (parehong rule ng pag-delete ng envelope). Ang confirm ay nagpapakita na ng eksaktong halagang ibabalik (`cycleRestartRefund`).
+- **Pagkatapos ng cycle (ended):** hindi nagbago. Nagre-reset ang targets at walang ibinabalik. Ang Buffer at wallets ay hindi ginagalaw sa lahat ng kaso.
+
+## Tests
+`npm test`: **80 tests, 0 fail** (74 dati + 6 bago). Na-verify na bumabagsak ang 3 sa mga ito kapag ibinalik ang lumang behavior.
+
+## Paalala
+Ang mga allocation na nabura na ng lumang bug ay **hindi awtomatikong naibabalik** ng update na ito.
+
+---
+
 # PesoEnvelope: Delay (overdue) Bills
 
 ## Ano ang bago

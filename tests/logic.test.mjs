@@ -51,6 +51,7 @@ import {
   formatMonthKey,
   monthsBefore,
   MAX_OVERDUE_MONTHS_PER_ROLLOVER,
+  cycleRestartRefund,
 } from '../src/logic.js';
 import {
   SWIPE_ACTION_WIDTH,
@@ -1128,4 +1129,87 @@ test('Lumang bill transaction (walang payCurrent / settledOverdue) ay gumagana p
   delete legacy.payCurrent;
   const st2 = { ...res.state, transactions: [legacy] };
   assert.equal(bl(deleteTransaction(st2, legacy.id).state).isPaid, false);
+});
+
+/* ================= Start Week 1: hindi dapat mawala ang pera sa pool ================= */
+const TODAY = '2026-12-14';
+const cycleFixture = () => {
+  let st = fund(fresh({ currentMonthKey: '2026-12' }), 28000);
+  for (const [id, a, b] of [['env-food', 5000, 5000], ['env-baon', 3000, 3000], ['env-office', 1000, 1000]]) {
+    st = setEnvelopeLimit(st, id, 1, a, idle).state;
+    st = setEnvelopeLimit(st, id, 2, b, idle).state;
+  }
+  return st; // pool = 28000 - 18000 = 10000
+};
+const limitsTotal = (st) => st.envelopes.filter((e) => !e.isBuffer).reduce((n, e) => n + e.limits[1] + e.limits[2], 0);
+
+test('Start Week 1 (unang beses): pinapanatili ang targets na inilaan bago mag-Start', () => {
+  const st = cycleFixture();
+  assert.equal(st.unallocatedPool, 10000);
+  const res = startCycle(st, TODAY, TODAY);
+  assert.ok(!res.error);
+  assert.equal(limitsTotal(res.state), 18000);
+  assert.equal(res.state.unallocatedPool, 10000);
+  assert.equal(getCycleStatus(res.state.cycle, TODAY).phase, 'week1');
+});
+
+test('Ulit na pindot ng Start Week 1 sa parehong petsa: walang binabago (hindi na nabubura ang targets)', () => {
+  const started = startCycle(cycleFixture(), TODAY, TODAY).state;
+  const again = startCycle(started, TODAY, TODAY);
+  assert.ok(!again.error);
+  assert.equal(again.unchanged, true);
+  assert.equal(again.state, started);
+  assert.equal(limitsTotal(again.state), 18000);
+  assert.equal(again.state.unallocatedPool, 10000);
+  assert.equal(again.state.cycle.id, started.cycle.id);
+});
+
+test('Restart habang tumatakbo ang cycle (ibang petsa): ibinabalik sa pool ang hindi pa nagagastos; walang nawawalang pera', () => {
+  const started = startCycle(cycleFixture(), '2026-12-10', TODAY).state;
+  const status = getCycleStatus(started.cycle, TODAY);
+  assert.equal(status.phase, 'week1');
+  assert.equal(cycleRestartRefund(started, status), 18000); // preview = totoo
+  const res = startCycle(started, TODAY, TODAY);
+  assert.equal(res.refund, 18000);
+  assert.equal(res.state.unallocatedPool, 28000); // 10000 + 18000: buo ulit ang pera
+  assert.equal(limitsTotal(res.state), 0);
+  assert.notEqual(res.state.cycle.id, started.cycle.id);
+  assert.deepEqual(res.state.wallets, started.wallets); // wallets, hindi gumalaw
+  assert.equal(bufOf(res.state).balance, bufOf(started).balance);
+  // pwede ulit ilaan ang buong halaga
+  const re = setEnvelopeLimit(res.state, 'env-food', 1, 28000, getCycleStatus(res.state.cycle, TODAY));
+  assert.ok(!re.error);
+  assert.equal(re.state.unallocatedPool, 0);
+});
+
+test('Restart: ang nagastos na ay hindi ibinabalik; ang naka-lock na week ay hindi ibinabalik', () => {
+  let st = startCycle(cycleFixture(), '2026-12-10', TODAY).state;
+  const status = getCycleStatus(st.cycle, TODAY); // week1
+  st = saveTransaction(st, { type: 'expense', envelopeId: 'env-food', amount: 400, walletId: 'w-gotyme', title: 'Palengke' }, null, { status, now: '2026-12-14T04:00:00.000Z' }).state;
+  assert.equal(cycleRestartRefund(st, status), 18000 - 400);
+  const res = startCycle(st, TODAY, TODAY);
+  assert.equal(res.state.unallocatedPool, 10000 + 17600);
+  assert.equal(bal(res.state, 'w-gotyme'), 28000 - 400);
+  assert.equal(res.state.transactions.length, st.transactions.length);
+  // Week 2 na (naka-lock ang Week 1): Week 2 lang ang ibinabalik
+  const w2 = startCycle(cycleFixture(), '2026-12-05', TODAY).state; // day 10 = week2
+  assert.equal(getCycleStatus(w2.cycle, TODAY).phase, 'week2');
+  assert.equal(startCycle(w2, TODAY, TODAY).refund, 9000);
+});
+
+test('Restart pagkatapos ng cycle (ended): gaya ng dati, walang ibinabalik at nagre-reset ang targets', () => {
+  const st = { ...cycleFixture(), cycle: { id: 'old', startDate: '2026-11-20' } };
+  assert.equal(getCycleStatus(st.cycle, TODAY).phase, 'ended');
+  const res = startCycle(st, TODAY, TODAY);
+  assert.equal(res.refund, 0);
+  assert.equal(res.state.unallocatedPool, st.unallocatedPool);
+  assert.equal(limitsTotal(res.state), 0);
+  assert.equal(bufOf(res.state).balance, bufOf(st).balance);
+});
+
+test('Start Week 1: validation ay hindi nagbago', () => {
+  const st = cycleFixture();
+  assert.match(startCycle(st, 'bad', TODAY).error, /valid na petsa/);
+  assert.match(startCycle(st, '2026-12-20', TODAY).error, /future date/);
+  assert.match(startCycle(st, '2026-11-01', TODAY).error, /Lampas 14 days/);
 });

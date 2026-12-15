@@ -34,6 +34,7 @@ import {
   addDebt,
   updateDebt,
   removeDebt,
+  cycleRestartRefund,
   dismissBillOverdue,
   billOverdue,
   formatMonthKey,
@@ -405,16 +406,29 @@ export default function App() {
     const current = dataRef.current;
     const status = getCycleStatus(current.cycle, today);
 
+    // Ulit na pindot sa parehong petsa habang tumatakbo ang cycle: walang gagawin (hindi buburahin ang targets).
+    if ((status.phase === 'week1' || status.phase === 'week2') && status.startDate === dateKey) {
+      showToast('Naka-start na ang cycle sa petsang iyon. Walang binago.');
+      return null;
+    }
+
     if (status.phase !== 'idle') {
+      const refund = cycleRestartRefund(current, status);
       const msg =
-        'Mag-Start Week 1 para sa bagong sahod?\n\nMare-reset ang lahat ng targets at spent. Ang natirang budget ay display lang, kaya walang magagalaw sa wallets o transactions. Mananatili ang Unallocated Pool.';
+        'Mag-Start Week 1 para sa bagong sahod?\n\nMare-reset ang targets at spent.' +
+        (refund > 0 ? ` Ang hindi pa nagagastos na targets (₱${fmt(refund)}) ay ibabalik sa Unallocated Pool.` : '') +
+        ' Hindi magagalaw ang wallets, transactions at Buffer.';
       if (!window.confirm(msg)) return 'cancelled';
     }
 
     const res = startCycle(current, dateKey, today);
     if (res.error) return res.error;
     commit(res.state);
-    showToast('Week 1 started! Maglaan na mula sa Unallocated Pool.');
+    showToast(
+      res.refund > 0
+        ? `Week 1 started! ₱${fmt(res.refund)} bumalik sa Unallocated Pool. Maglaan na ulit.`
+        : 'Week 1 started! Maglaan na mula sa Unallocated Pool.'
+    );
     return null;
   };
 

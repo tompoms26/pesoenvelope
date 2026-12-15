@@ -1167,6 +1167,16 @@ export function returnBufferToPool(prev, amount) {
 /* ------------------------------------------------------------------ */
 /* Start Week 1 (manual, tuwing sahod / cutoff)                         */
 /* ------------------------------------------------------------------ */
+/**
+ * Ang halagang babalik sa Unallocated Pool kapag nag-restart ng cycle habang tumatakbo pa ito:
+ * ang HINDI PA NAGAGASTOS na targets (limit - spent) ng mga week na pwede pang baguhin. Gaya ng pag-delete
+ * ng envelope: ang nagastos na ay wala na sa wallets, at ang naka-lock na week ay hindi ibinabalik.
+ * Kapag tapos na ang cycle ('ended') walang ibabalik (gaya ng dati).
+ */
+export function cycleRestartRefund(prev, status = getCycleStatus(prev.cycle)) {
+  return r2(prev.envelopes.filter((e) => !e.isBuffer).reduce((sum, e) => sum + envelopeRefund(e, status).total, 0));
+}
+
 export function startCycle(prev, dateKey, today = localDateKey()) {
   if (!isValidDateKey(dateKey)) return { error: 'Pumili ng valid na petsa.' };
   if (dateKey > today) return { error: 'Hindi pwedeng future date. Pindutin ang Start Week 1 sa araw ng sahod.' };
@@ -1181,10 +1191,20 @@ export function startCycle(prev, dateKey, today = localDateKey()) {
     return { state: { ...prev, cycle: { ...prev.cycle, startDate: dateKey } } };
   }
 
-  // Bagong sahod: bagong cycle. Targets at spent ay nagre-reset; ang Unallocated Pool at Buffer ay naka-carry over.
+  // Ulit na pindot sa parehong petsa habang tumatakbo pa ang cycle (hal. akala hindi gumana ang una):
+  // walang binabago. Dati, binubura nito ang lahat ng targets at hindi ibinabalik ang pera sa pool.
+  if ((status.phase === 'week1' || status.phase === 'week2') && status.startDate === dateKey) {
+    return { state: prev, unchanged: true };
+  }
+
+  // Bagong sahod: bagong cycle. Targets at spent ay nagre-reset. Ang hindi pa nagagastos na targets ng
+  // cycle na tumatakbo pa ay ibinabalik sa Unallocated Pool para walang nawawalang pera. Ang Buffer ay naka-carry over.
+  const refund = cycleRestartRefund(prev, status);
   return {
-    state: {
+    refund,
+    state: rebalancePool({
       ...prev,
+      unallocatedPool: r2(num(prev.unallocatedPool) + refund),
       cycle: {
         id: newId(`cycle-${dateKey}`),
         startDate: dateKey,
@@ -1196,7 +1216,7 @@ export function startCycle(prev, dateKey, today = localDateKey()) {
         spentByWeek: { 1: 0, 2: 0 },
         ...(e.isBuffer ? {} : { covered: { 1: 0, 2: 0 } }),
       })),
-    },
+    }),
   };
 }
 
